@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import html
 from dataclasses import dataclass
-from typing import Any, Iterator, Optional, Sequence, Union
+from typing import Any, Callable, Iterator, Optional, Sequence, Union
 
 __all__ = ["SpectralSequence", "Page", "Group", "Generator", "Differential", "Entry"]
 
@@ -447,8 +447,11 @@ class SpectralSequence:
         step_label: str = "p",
         degree_label: str = "k",
         title: Optional[str] = None,
+        extend: Optional[Callable[[int], Any]] = None,
     ):
         self._backend = backend
+        # Given the new last step, the backend for steps up to it (for sequences that can grow, such as the MPSS)
+        self._extend = extend
         #: The filtration value of each step, if the steps stand for values (else `None`).
         self.steps = list(steps) if steps is not None else None
         #: The names of the axes, for display.
@@ -492,6 +495,19 @@ class SpectralSequence:
             ]
             self._pages[r] = Page(self, r, rows, differentials)
         return self._pages[r]
+
+    def extend(self, last_step: int) -> "SpectralSequence":
+        """Recompute up to step `last_step`, for a spectral sequence that can grow (as the MPSS's lengths, where
+        `ss.extend(l_max)` lists tuples up to the new length): everything already computed is kept, so raising it
+        costs only the new work, and lowering it costs nothing. Pages are recomputed when next asked for (cheaply:
+        their entries are kept). Returns the spectral sequence itself."""
+        if self._extend is None:
+            raise ValueError("this spectral sequence can't be extended")
+        if last_step < 0:
+            raise ValueError(f"the last step must be at least 0, got {last_step}")
+        self._backend = self._extend(last_step)
+        self._pages.clear()
+        return self
 
     def next(self) -> Page:
         """Compute the next page (`E^1` first) and make it the current one."""

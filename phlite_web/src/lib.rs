@@ -1107,7 +1107,8 @@ struct PageOut {
 /// `E^r_{k,l}` (degree `k`, length `l`) as a group, over `Z/modulus` or (`modulus` 0) the integers, with a generator
 /// for each cyclic summand (chains of tuples of nodes) while the complex has at most `generator_tuples` tuples, and the
 /// non-zero differentials `d^r: E^r_{k,l} -> E^r_{k-1,l-r}` with their images. Edge lengths are 1, or (`weighted`)
-/// the weights, which must then be positive integers ([`magnitude_graph`]).
+/// the weights, which must then be positive integers ([`magnitude_graph`]). Computed once; [`MpssSession`] keeps the
+/// work to change the length.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn mpss(
@@ -1121,91 +1122,138 @@ pub fn mpss(
     r_max: usize,
     generator_tuples: usize,
 ) -> Result<JsValue, JsError> {
-    use phlite_networks::mpss::mpss_backend;
-    let (graph, n_edges) = magnitude_graph(n, sources, targets, weights, weighted)?;
-    let modulus = match modulus {
-        0 => None,
-        p if phlite_networks::magnitude::MODULI.contains(&(p as u64)) => Some(p as u64),
-        p => return Err(err(format!("Unsupported modulus {p}: 0 (the integers), 2, 3, 5, 7, 11, 13 or 251"))),
-    };
-    let (backend, tuples) = mpss_backend(&graph, l_max, None, modulus);
-    let with_generators = tuples.len() <= generator_tuples;
-    let overflow = |e: phlite::integral::Overflow| err(e.to_string());
-    let (n_steps, n_degrees) = (backend.n_steps(), backend.n_degrees());
-    let mut pages = vec![];
-    let last = backend.degenerates_at().map_or(r_max, |d| d.min(r_max)).max(1);
-    for r in 1..=last {
-        let mut table = vec![];
-        let mut nonzero = vec![];
-        let mut differentials = vec![];
-        for l in 0..n_steps {
-            let mut row = vec![];
-            for k in 0..n_degrees.min(l + 1) {
-                let entry = backend.entry(r, l, k).map_err(overflow)?;
-                if let Some(group) = &entry {
-                    if !group.is_zero() {
-                        let generators = if with_generators {
-                            backend.generators(r, l, k).map_err(overflow)?.map(|(_, gens)| {
-                                gens.into_iter()
-                                    .map(|g| GeneratorOut {
-                                        order: g.order.map(|o| o.to_string()),
-                                        chain: g.chain.into_iter().map(|(c, x)| (x.to_string(), tuples[c].clone())).collect(),
-                                    })
-                                    .collect()
-                            })
-                        } else {
-                            None
-                        };
-                        nonzero.push(EntryOut { l, k, group: group_out(group), generators });
-                    }
-                    if k > 0 && l >= r {
-                        if let Some(image) = backend.differential(r, l, k).map_err(overflow)? {
-                            if !image.is_zero() {
-                                differentials.push(DifferentialOut { from: (l, k), to: (l - r, k - 1), image: group_out(&image) });
+    MpssSession::new(n, sources, targets, weights, weighted, modulus)?.pages(l_max, r_max, generator_tuples)
+}
+
+/// The MPSS of one digraph, kept between lengths: raising the length lists only the new tuples and keeps every entry
+/// computed (`phlite_networks::mpss::Mpss`); lowering it is free.
+#[wasm_bindgen]
+pub struct MpssSession {
+    session: phlite_networks::mpss::Mpss,
+    modulus: Option<u64>,
+    n: u32,
+    n_edges: usize,
+    weighted: bool,
+}
+
+#[wasm_bindgen]
+impl MpssSession {
+    /// A session for the digraph (as [`mpss`]), over `Z/modulus` or (`modulus` 0) the integers.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        n: u32,
+        sources: &[u32],
+        targets: &[u32],
+        weights: &[f64],
+        weighted: bool,
+        modulus: u32,
+    ) -> Result<MpssSession, JsError> {
+        let modulus = match modulus {
+            0 => None,
+            p if phlite_networks::magnitude::MODULI.contains(&(p as u64)) => Some(p as u64),
+            p => return Err(err(format!("Unsupported modulus {p}: 0 (the integers), 2, 3, 5, 7, 11, 13 or 251"))),
+        };
+        let (graph, n_edges) = magnitude_graph(n, sources, targets, weights, weighted)?;
+        Ok(MpssSession { session: phlite_networks::mpss::Mpss::new(graph, None, modulus), modulus, n, n_edges, weighted })
+    }
+
+    /// The pages for tuples up to `l_max` (as [`mpss`] returns them), with `tuple_counts`: how many tuples there are
+    /// of each length up to `l_max + 1` (the next length's, to say what raising it would cost).
+    pub fn pages(&self, l_max: usize, r_max: usize, generator_tuples: usize) -> Result<JsValue, JsError> {
+        use phlite::spectral::SpectralBackend;
+        let backend = self.session.view(l_max);
+        let counts = self.session.tuple_counts(l_max + 1);
+        let n_tuples: usize = counts[..=l_max].iter().sum();
+        let with_generators = n_tuples <= generator_tuples;
+        let overflow = |e: phlite::integral::Overflow| err(e.to_string());
+        let (n_steps, n_degrees) = (backend.n_steps(), backend.n_degrees());
+        let mut pages = vec![];
+        let last = backend.degenerates_at().map_or(r_max, |d| d.min(r_max)).max(1);
+        for r in 1..=last {
+            let mut table = vec![];
+            let mut nonzero = vec![];
+            let mut differentials = vec![];
+            for l in 0..n_steps {
+                let mut row = vec![];
+                for k in 0..n_degrees.min(l + 1) {
+                    let entry = backend.entry(r, l, k).map_err(overflow)?;
+                    if let Some(group) = &entry {
+                        if !group.is_zero() {
+                            let generators = if with_generators {
+                                backend.generators(r, l, k).map_err(overflow)?.map(|(_, gens)| {
+                                    gens.into_iter()
+                                        .map(|g| GeneratorOut {
+                                            order: g.order.map(|o| o.to_string()),
+                                            chain: g
+                                                .chain
+                                                .into_iter()
+                                                .map(|(c, x)| (x.to_string(), self.session.tuple(c).unwrap_or_default()))
+                                                .collect(),
+                                        })
+                                        .collect()
+                                })
+                            } else {
+                                None
+                            };
+                            nonzero.push(EntryOut { l, k, group: group_out(group), generators });
+                        }
+                        if k > 0 && l >= r {
+                            if let Some(image) = backend.differential(r, l, k).map_err(overflow)? {
+                                if !image.is_zero() {
+                                    differentials.push(DifferentialOut { from: (l, k), to: (l - r, k - 1), image: group_out(&image) });
+                                }
                             }
                         }
                     }
+                    row.push(entry.as_ref().map(group_out));
                 }
-                row.push(entry.as_ref().map(group_out));
+                table.push(row);
             }
-            table.push(row);
+            pages.push(PageOut { r, table, nonzero, differentials });
         }
-        pages.push(PageOut { r, table, nonzero, differentials });
+        #[derive(Serialize)]
+        struct Out {
+            bars: Vec<OutBar>,
+            summary: String,
+            mpss: Mpss,
+        }
+        #[derive(Serialize)]
+        struct Mpss {
+            pages: Vec<PageOut>,
+            degenerates_at: Option<usize>,
+            modulus: u32,
+            l_max: usize,
+            n_tuples: usize,
+            tuple_counts: Vec<usize>,
+            generators: bool,
+        }
+        let n = self.n;
+        Out {
+            bars: vec![],
+            summary: format!(
+                "The magnitude-path spectral sequence of {n} nodes and {} edges{}, tuples up to length {l_max} ({n_tuples} of them), over {}",
+                self.n_edges,
+                if self.weighted { " (lengths: the weights)" } else { "" },
+                self.modulus.map_or("Z".to_string(), |p| format!("Z/{p}"))
+            ),
+            mpss: Mpss {
+                degenerates_at: backend.degenerates_at(),
+                pages,
+                modulus: self.modulus.unwrap_or(0) as u32,
+                l_max,
+                n_tuples,
+                tuple_counts: counts,
+                generators: with_generators,
+            },
+        }
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| err(e.to_string()))
     }
-    #[derive(Serialize)]
-    struct Out {
-        bars: Vec<OutBar>,
-        summary: String,
-        mpss: Mpss,
+
+    /// The longest length listed so far (0 if none).
+    pub fn listed(&self) -> usize {
+        self.session.listed().unwrap_or(0)
     }
-    #[derive(Serialize)]
-    struct Mpss {
-        pages: Vec<PageOut>,
-        degenerates_at: Option<usize>,
-        modulus: u32,
-        l_max: usize,
-        n_tuples: usize,
-        generators: bool,
-    }
-    Out {
-        bars: vec![],
-        summary: format!(
-            "The magnitude-path spectral sequence of {n} nodes and {n_edges} edges{}, tuples up to length {l_max} ({} of them), over {}",
-            if weighted { " (lengths: the weights)" } else { "" },
-            tuples.len(),
-            modulus.map_or("Z".to_string(), |p| format!("Z/{p}"))
-        ),
-        mpss: Mpss {
-            degenerates_at: backend.degenerates_at(),
-            pages,
-            modulus: modulus.unwrap_or(0) as u32,
-            l_max,
-            n_tuples: tuples.len(),
-            generators: with_generators,
-        },
-    }
-    .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-    .map_err(|e| err(e.to_string()))
 }
 
 /// The digraph for [`magnitude`] and [`mpss`], with its number of edges (self-loops dropped): every edge of length 1,

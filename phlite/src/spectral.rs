@@ -291,6 +291,11 @@ impl<S: StepFiltered<CoefficientField = Integer> + Send + Sync> LocalSpectral<S>
         &self.complex
     }
 
+    /// The complex, given back (to grow it, say, and wrap it again).
+    pub fn into_complex(self) -> S {
+        self.complex
+    }
+
     /// The quotient complex of the cells of these degrees with steps in `steps`, as an [`IntegralFiltered`] (faces
     /// outside the window are dropped: those below are quotiented out, and none are above).
     fn window(

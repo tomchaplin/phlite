@@ -6,11 +6,13 @@ import type { Job } from './types';
 // What both builds export (their glue differs)
 type Module = Pick<
   typeof import('phlite-web-single'),
-  'rips' | 'rips_six_pack' | 'cloud_zigzag' | 'moving_zigzag' | 'network_zigzag' | 'timed_zigzag' | 'video_zigzag' | 'magnitude' | 'mpss' | 'binary_filtration' | 'delaunay' | 'grpph' | 'network' | 'graph' | 'image' | 'complex' | 'n_threads' | 'set_crash_hooks' | 'crash_for_testing'
+  'rips' | 'rips_six_pack' | 'cloud_zigzag' | 'moving_zigzag' | 'network_zigzag' | 'timed_zigzag' | 'video_zigzag' | 'magnitude' | 'mpss' | 'MpssSession' | 'binary_filtration' | 'delaunay' | 'grpph' | 'network' | 'graph' | 'image' | 'complex' | 'n_threads' | 'set_crash_hooks' | 'crash_for_testing'
 >;
 type Message = { type: 'init'; threads: number; single: boolean; channel: string } | { type: 'run'; id: number; job: Job };
 
 let phlite: Module;
+/** The last MPSS computed, kept so that another length of the same digraph reuses its work (tuples, entries). */
+let mpss: { key: string; session: InstanceType<Module['MpssSession']> } | null = null;
 
 self.onmessage = async (event: MessageEvent<Message>) => {
   const msg = event.data;
@@ -76,9 +78,16 @@ self.onmessage = async (event: MessageEvent<Message>) => {
           job.pixels, job.width, job.height, job.nFrames, job.threshold, job.superlevel, job.construction, job.periodic, job.intersection,
         );
         break;
-      case 'mpss':
-        barcode = phlite.mpss(job.n, job.sources, job.targets, job.weights, job.weighted, job.lMax, job.modulus, job.rMax, 4000);
+      case 'mpss': {
+        // The same digraph, lengths and coefficients: the same session, whatever the length
+        const key = JSON.stringify([job.n, [...job.sources], [...job.targets], job.weighted ? [...job.weights] : null, job.modulus]);
+        if (mpss?.key !== key) {
+          mpss?.session.free();
+          mpss = { key, session: new phlite.MpssSession(job.n, job.sources, job.targets, job.weights, job.weighted, job.modulus) };
+        }
+        barcode = mpss.session.pages(job.lMax, job.rMax, 4000);
         break;
+      }
       case 'magnitude':
         barcode = phlite.magnitude(job.n, job.sources, job.targets, job.weights, job.weighted, job.lMax, job.integral);
         break;

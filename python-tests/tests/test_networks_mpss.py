@@ -161,3 +161,32 @@ def test_groups_and_generators():
     g = magnitude_path_spectral_sequence(G, l_max=2).page(1).group(1, 1)
     assert {tuple(t) for gen in g.generators for t in gen.chain} <= {("a", "b"), ("b", "c"), ("c", "a")}
     assert g.classify({("a", "b"): 1}) is not None
+
+
+@given(digraphs(), st.sampled_from([[1, 4, 2, 5], [3, 1, 4], [5, 2]]), st.booleans())
+@settings(deadline=None, max_examples=25)
+def test_extend_matches_computing_afresh(graph, lengths, integral):
+    """Raising and lowering the length with `extend` gives the pages computed afresh at each length."""
+    n, edges = graph
+    kwargs = dict(integral=integral) if integral else dict(modulus=3)
+    ss = magnitude_path_spectral_sequence(n, edges, l_max=lengths[0], **kwargs)
+    for l_max in lengths[1:]:
+        assert ss.extend(l_max) is ss
+        assert ss.n_steps == l_max + 1
+        afresh = magnitude_path_spectral_sequence(n, edges, l_max=l_max, **kwargs)
+        for r in range(1, l_max + 2):
+            note(f"l_max {l_max}, E^{r}")
+            assert ss.page(r).rows == afresh.page(r).rows
+
+
+def test_extend_keeps_generators_and_labels():
+    """Generators after extending name the same cells, by node label."""
+    import networkx as nx
+
+    G = nx.DiGraph([("a", "b"), ("b", "c"), ("c", "d"), ("d", "a")])
+    ss = magnitude_path_spectral_sequence(G, l_max=3, integral=True)
+    ss.extend(6)
+    group, generators = ss._backend.generators(2, 1, 1)
+    assert all(all(len(cell) == 2 and set(cell) <= set("abcd") for cell in chain) for _, chain in generators)
+    with pytest.raises(ValueError):
+        magnitude_path_spectral_sequence(4, [(0, 1)], l_max=2).extend(-1)

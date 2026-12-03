@@ -11,7 +11,7 @@ use super::graph::{read_graph, validate};
 use crate::magnitude::{
     magnitude_integral, magnitude_ranks, total_ranks, MagnitudeGraph, MagnitudeQuery, PairGroups, PairRanks, MODULI,
 };
-use crate::mpss::mpss_backend;
+use crate::mpss::Mpss;
 
 /// Magnitude homology of a digraph, as defined by Hepworth and Willerton: the ranks of `MH_{k,l}` over `Z/modulus`.
 ///
@@ -209,7 +209,10 @@ fn magnitude<'py>(
 /// Over a field the pages are read off the persistence barcode of the length filtration, computed here. Over the
 /// integers (`integral=True`) there is no barcode, and each entry is computed exactly when its page is asked for, as
 /// a quotient of lattices, `E^r_l = Z^r_l / (Z^{r-1}_{l-1} + d Z^{r-1}_{l+r-1})`, from the tuples of lengths
-/// `l - r + 1, ..., l + r - 1` alone, by dense integer elimination: far slower, for a handful of nodes.
+/// `l - r + 1, ..., l + r - 1` alone, shrunk first by eliminating unit pairs of tuples of the same length.
+///
+/// `ss.extend(l_max)` changes the length: raising it lists only the new tuples and keeps every entry already
+/// computed; lowering it is free.
 ///
 /// Call either as `magnitude_path_spectral_sequence(G, l_max=...)` with a networkx `DiGraph`, or as
 /// `magnitude_path_spectral_sequence(n_vertices, edges, l_max=...)`.
@@ -277,7 +280,7 @@ fn magnitude_path_spectral_sequence<'py>(
     modulus: u64,
     integral: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use phlite_bindings::spectral::{spectral_sequence, SpectralBackend};
+    use phlite_bindings::spectral::spectral_sequence;
     let l_max = l_max.ok_or_else(|| PyTypeError::new_err("magnitude_path_spectral_sequence needs l_max"))?;
     if !integral && !MODULI.contains(&modulus) {
         return Err(PyValueError::new_err(format!("Unsupported modulus {modulus}, expected one of {MODULI:?}")));
@@ -286,10 +289,11 @@ fn magnitude_path_spectral_sequence<'py>(
     let (n_vertices, edges, labels) =
         read_graph(graph, edges, "weight", "magnitude_path_spectral_sequence", u32::MAX >> 1)?;
     let edges = lengths(&edges, weighted)?;
-    let k_cap = k_max.unwrap_or(l_max).min(l_max);
-    let (backend, tuples) = phlite_bindings::detach(py, || {
-        let graph = magnitude_graph(n_vertices, &edges, weighted);
-        mpss_backend(&graph, l_max, k_max, (!integral).then_some(modulus))
+    let modulus = (!integral).then_some(modulus);
+    let session = phlite_bindings::detach(py, || {
+        let session = Mpss::new(magnitude_graph(n_vertices, &edges, weighted), k_max, modulus);
+        session.view(l_max);
+        session
     });
     let label_ids = match &labels {
         None => None,
@@ -301,16 +305,42 @@ fn magnitude_path_spectral_sequence<'py>(
             Some(ids.unbind())
         }
     };
-    let index = tuples.iter().cloned().enumerate().map(|(i, t)| (t, i)).collect();
-    let cells = Box::new(TupleCells { tuples, index, labels, label_ids });
-    let backend = SpectralBackend::new(backend, integral)
-        .with_row_lengths((0..=l_max).map(|l| k_cap.min(l) + 1).collect())
-        .with_cells(cells, (!integral).then_some(modulus));
+    let extender = MpssExtender { session, k_max, modulus, labels: std::sync::Arc::new(Labels { labels, label_ids }) };
+    let backend = extender.backend(py, l_max);
     let kwargs = PyDict::new(py);
     kwargs.set_item("step_label", "l")?;
     kwargs.set_item("degree_label", "k")?;
     kwargs.set_item("title", "the MPSS")?;
+    kwargs.set_item("extend", Bound::new(py, extender)?)?;
     spectral_sequence(py, backend, &kwargs)
+}
+
+/// Raises (or lowers) the length of an MPSS, for `SpectralSequence.extend`: called with the new `l_max`, it gives the
+/// backend for lengths up to it, from the same session (so nothing computed is recomputed).
+#[pyclass(frozen, module = "phlite.networks")]
+struct MpssExtender {
+    session: Mpss,
+    k_max: Option<usize>,
+    modulus: Option<u64>,
+    labels: std::sync::Arc<Labels>,
+}
+
+impl MpssExtender {
+    fn backend(&self, py: Python<'_>, l_max: usize) -> phlite_bindings::spectral::SpectralBackend {
+        let view = phlite_bindings::detach(py, || self.session.view(l_max));
+        let k_cap = self.k_max.unwrap_or(l_max).min(l_max);
+        let cells = Box::new(TupleCells { session: self.session.clone(), labels: std::sync::Arc::clone(&self.labels) });
+        phlite_bindings::spectral::SpectralBackend::new(Box::new(view), self.modulus.is_none())
+            .with_row_lengths((0..=l_max).map(|l| k_cap.min(l) + 1).collect())
+            .with_cells(cells, self.modulus)
+    }
+}
+
+#[pymethods]
+impl MpssExtender {
+    fn __call__(&self, py: Python<'_>, l_max: usize) -> PyResult<Py<phlite_bindings::spectral::SpectralBackend>> {
+        Py::new(py, self.backend(py, l_max))
+    }
 }
 
 /// The Python result of [`magnitude_integral`]: `{"free": ranks[l][k], "torsion": {(k, l): {order: multiplicity}}}`
@@ -431,16 +461,20 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// The cells of the reachability complex for generators' chains: tuples of nodes (by label, if the graph has them).
 struct TupleCells {
-    tuples: Vec<Vec<u32>>,
-    index: std::collections::HashMap<Vec<u32>, usize>,
+    session: Mpss,
+    labels: std::sync::Arc<Labels>,
+}
+
+/// The labels of a networkx graph's nodes, and back (`None`: nodes are `0..n`).
+struct Labels {
     labels: Option<Vec<Py<PyAny>>>,
     label_ids: Option<Py<PyDict>>,
 }
 
 impl phlite_bindings::spectral::CellNames for TupleCells {
     fn name<'py>(&self, py: Python<'py>, cell: usize) -> PyResult<Bound<'py, PyAny>> {
-        let tuple = &self.tuples[cell];
-        match &self.labels {
+        let tuple = self.session.tuple(cell).ok_or_else(|| PyValueError::new_err(format!("no cell {cell}")))?;
+        match &self.labels.labels {
             None => Ok(PyTuple::new(py, tuple)?.into_any()),
             Some(labels) => Ok(PyTuple::new(py, tuple.iter().map(|&v| labels[v as usize].bind(py)))?.into_any()),
         }
@@ -453,7 +487,7 @@ impl phlite_bindings::spectral::CellNames for TupleCells {
         let mut tuple = vec![];
         for item in items {
             let item = item?;
-            let id = match &self.label_ids {
+            let id = match &self.labels.label_ids {
                 None => item.extract::<u32>().ok(),
                 Some(ids) => ids.bind(py).get_item(&item)?.map(|i| i.extract::<u32>()).transpose()?,
             };
@@ -462,6 +496,6 @@ impl phlite_bindings::spectral::CellNames for TupleCells {
                 None => return Ok(None),
             }
         }
-        Ok(self.index.get(&tuple).copied())
+        Ok(self.session.cell_of(&tuple))
     }
 }

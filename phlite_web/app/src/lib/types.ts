@@ -44,6 +44,8 @@ export interface Barcode {
     modulus: number;
     l_max: number;
     n_tuples: number;
+    /** How many tuples there are of each length, up to `l_max + 1` (what raising the length would add) */
+    tuple_counts: number[];
     generators: boolean;
   };
   /** Magnitude homology (no bars): `ranks[l][k]` (`null`: unknown), and over the integers `[k, l, orders]` of torsion. */

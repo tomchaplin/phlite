@@ -19,14 +19,20 @@
 //!
 //! The complex does not split over pairs of endpoints (deleting `x_0` or `x_k` changes them), so this lists every
 //! tuple up to `l_max` and is for small graphs. Over the integers ([`mpss_integral`]) there is no barcode, and each
-//! entry is computed exactly from lattices ([`phlite::integral`]): far slower, for a handful of nodes.
+//! entry is computed exactly from lattices ([`phlite::integral`]), from its window of lengths shrunk first.
+//!
+//! **Raising the length.** [`Mpss`] keeps the tuples, the complex and the entries computed so far, so that a longer
+//! length lists only the new tuples (all longer than the old ones, since a tuple of degree `k` has length at least
+//! `k`), recomputes the barcode (milliseconds) and keeps every integral entry already computed; a shorter one is a
+//! view of what is there.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use ordered_float::NotNan;
 use phlite::barcode::{Algorithm, Method};
 use phlite::integral::{ChainGenerator, Group, IntegralFiltered, Overflow, Ring};
-use phlite::spectral::{BarcodeSpectral, LocalSpectral, SpectralBackend, WithGenerators};
+use phlite::spectral::{BarcodeSpectral, LocalSpectral, SpectralBackend};
 use phlite::reduction::Clearing;
 use phlite::spectral::{spectral_pages, StepBar};
 use phlite_complexes::complex::{Chain, RawChain};
@@ -241,15 +247,222 @@ pub fn mpss_backend(
     k_max: Option<usize>,
     modulus: Option<u64>,
 ) -> (Box<dyn SpectralBackend>, Vec<Vec<u32>>) {
+    let session = Mpss::new(graph.clone(), Some(k_max.unwrap_or(l_max).min(l_max)), modulus);
+    let view = session.view(l_max);
+    (Box::new(view), session.tuples_from(0))
+}
+
+/// The MPSS of a digraph, listed up to a length that can be raised, reusing what is there: the tuples, the complex,
+/// and every integral entry and differential computed so far (each is determined by the tuples up to some length, so
+/// never changes). A handle: clones share the same session.
+///
+/// [`view`](Mpss::view) gives the spectral sequence up to any length, as a [`SpectralBackend`]: longer than listed
+/// lists the new tuples first; shorter is free. Views stay valid as the session grows.
+#[derive(Clone)]
+pub struct Mpss {
+    data: Arc<RwLock<Session>>,
+}
+
+/// What an [`Mpss`] keeps.
+struct Session {
+    graph: MagnitudeGraph,
+    k_max: Option<usize>,
+    /// `None` over the integers
+    modulus: Option<u64>,
+    /// Every tuple of length up to this is listed (`None`: none yet)
+    listed: Option<usize>,
+    tuples: Vec<Vec<u32>>,
+    index: HashMap<Vec<u32>, usize>,
+    /// Entries and generators over Z (or, over a field, generators over Z/p), from every tuple listed
+    local: LocalSpectral<IntegralFiltered>,
+    /// Over a field: the barcode of every tuple listed
+    bars: Vec<StepBar>,
+    /// Integral entries and differentials computed so far, by `(r, l, k)`
+    entries: Mutex<HashMap<(usize, usize, usize), Group>>,
+    differentials: Mutex<HashMap<(usize, usize, usize), Group>>,
+}
+
+impl Mpss {
+    /// A session for `graph`, in degrees up to `k_max` (default: up to the length), over `Z/modulus` (one of
+    /// [`MODULI`]) or the integers (`None`). Nothing is listed until a view asks for it.
+    ///
+    /// # Panics
+    /// If the modulus isn't one of [`MODULI`].
+    pub fn new(graph: MagnitudeGraph, k_max: Option<usize>, modulus: Option<u64>) -> Self {
+        if let Some(m) = modulus {
+            assert!(MODULI.contains(&m), "unsupported modulus {m}, expected one of {MODULI:?}");
+        }
+        let ring = modulus.map_or(Ring::Integers, Ring::Mod);
+        let session = Session {
+            graph,
+            k_max,
+            modulus,
+            listed: None,
+            tuples: vec![],
+            index: HashMap::new(),
+            local: LocalSpectral::new(IntegralFiltered::default(), 1, Some(0)).over(ring),
+            bars: vec![],
+            entries: Mutex::new(HashMap::new()),
+            differentials: Mutex::new(HashMap::new()),
+        };
+        Self { data: Arc::new(RwLock::new(session)) }
+    }
+
+    /// The longest length listed so far (`None` if nothing is).
+    pub fn listed(&self) -> Option<usize> {
+        self.read().listed
+    }
+
+    /// How many tuples are listed.
+    pub fn n_tuples(&self) -> usize {
+        self.read().tuples.len()
+    }
+
+    /// Tuple `i` (cells are numbered in the order they were listed).
+    pub fn tuple(&self, i: usize) -> Option<Vec<u32>> {
+        self.read().tuples.get(i).cloned()
+    }
+
+    /// The tuples `from..` (to collect those a longer view added).
+    pub fn tuples_from(&self, from: usize) -> Vec<Vec<u32>> {
+        self.read().tuples.get(from..).map(<[_]>::to_vec).unwrap_or_default()
+    }
+
+    /// The cell of a tuple, if it is listed.
+    pub fn cell_of(&self, tuple: &[u32]) -> Option<usize> {
+        self.read().index.get(tuple).copied()
+    }
+
+    /// How many tuples there are of each length `0..=l_max`, listed or not (counting those not yet listed, without
+    /// keeping them).
+    pub fn tuple_counts(&self, l_max: usize) -> Vec<usize> {
+        let session = self.read();
+        let mut counts = vec![0; l_max + 1];
+        let k_top = session.k_top(l_max);
+        for buckets in session.enumerate(l_max, k_top) {
+            for (&(_, l, k), tuples) in &buckets {
+                counts[l] += tuples.len() / (k + 1);
+            }
+        }
+        counts
+    }
+
+    /// The spectral sequence for lengths `0..=l_max` (listing tuples up to `l_max` first, if they aren't yet).
+    pub fn view(&self, l_max: usize) -> MpssView {
+        if self.listed().is_none_or(|listed| listed < l_max) {
+            self.data.write().expect("not poisoned").list(l_max);
+        }
+        let session = self.read();
+        let k_cap = session.k_cap(l_max);
+        let barcode = session.modulus.map(|_| {
+            // The barcode of F_{l_max}: bars born by l_max, those dying later still alive there
+            let bars: Vec<StepBar> = session
+                .bars
+                .iter()
+                .filter(|b| b.birth <= l_max && b.degree <= k_cap + 1)
+                .map(|b| StepBar { death: b.death.filter(|&d| d <= l_max), ..*b })
+                .collect();
+            BarcodeSpectral::new(&bars, l_max + 1, k_cap + 1, Some(l_max))
+        });
+        MpssView { data: Arc::clone(&self.data), l_max, k_cap, barcode }
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Session> {
+        self.data.read().expect("not poisoned")
+    }
+}
+
+impl Session {
+    /// The degrees listed for tuples up to length `l`: one more than the degrees shown.
+    fn k_top(&self, l: usize) -> usize {
+        self.k_max.map_or(l, |k| k + 1)
+    }
+
+    /// The degrees shown up to length `l`.
+    fn k_cap(&self, l: usize) -> usize {
+        self.k_max.unwrap_or(l).min(l)
+    }
+
+    /// Every tuple up to length `l_max` and degree `k_top`, by source.
+    fn enumerate(&self, l_max: usize, k_top: usize) -> Vec<Buckets> {
+        let n = self.graph.n_vertices() as u32;
+        let reach = vec![0u32; n as usize];
+        (0..n)
+            .into_par_iter()
+            .map(|s| {
+                let mut buckets = Buckets::new();
+                buckets.entry((s, 0, 0)).or_default().push(s);
+                if k_top > 0 {
+                    enumerate_from(&self.graph, &[s], 0, l_max, k_top, &reach, &mut buckets);
+                }
+                buckets
+            })
+            .collect()
+    }
+
+    /// List the tuples longer than those listed, up to `l_max`, as new cells after the others (faces first: by degree,
+    /// then source, target, length and lexicographically), and recompute the barcode over a field.
+    fn list(&mut self, l_max: usize) {
+        let k_top = self.k_top(l_max);
+        let by_source = self.enumerate(l_max, k_top);
+        let longer = |l: usize| self.listed.is_none_or(|listed| l > listed);
+        let mut keys: Vec<(usize, u32, u32, usize)> = by_source
+            .iter()
+            .enumerate()
+            .flat_map(|(s, buckets)| buckets.keys().map(move |&(t, l, k)| (k, s as u32, t, l)))
+            .filter(|&(_, _, _, l)| longer(l))
+            .collect();
+        keys.sort_unstable();
+        let first_new = self.tuples.len();
+        for &(k, s, t, l) in &keys {
+            for tuple in by_source[s as usize][&(t, l, k)].chunks_exact(k + 1) {
+                self.index.insert(tuple.to_vec(), self.tuples.len());
+                self.tuples.push(tuple.to_vec());
+            }
+        }
+        let graph = &self.graph;
+        let length = |tuple: &[u32]| tuple.windows(2).map(|w| graph.distance(w[0], w[1]) as usize).sum::<usize>();
+        // Grow the complex (taken out of its spectral sequence and put back)
+        let ring = self.modulus.map_or(Ring::Integers, Ring::Mod);
+        let mut complex = std::mem::replace(&mut self.local, LocalSpectral::new(IntegralFiltered::default(), 1, None)).into_complex();
+        let mut face: Vec<u32> = Vec::with_capacity(k_top + 1);
+        for tuple in &self.tuples[first_new..] {
+            let k = tuple.len() - 1;
+            complex.degree.push(k);
+            complex.step.push(length(tuple));
+            let mut boundary = Vec::with_capacity(k + 1);
+            if k > 0 {
+                for i in 0..=k {
+                    // Omitted if the neighbours of x_i are equal
+                    if i > 0 && i < k && tuple[i - 1] == tuple[i + 1] {
+                        continue;
+                    }
+                    face.clear();
+                    face.extend_from_slice(&tuple[..i]);
+                    face.extend_from_slice(&tuple[i + 1..]);
+                    let f = self.index[&face];
+                    boundary.push((f, if i % 2 == 0 { 1 } else { -1 }));
+                }
+            }
+            complex.boundary.push(boundary);
+        }
+        self.listed = Some(l_max);
+        let k_cap = self.k_cap(l_max);
+        if let Some(modulus) = self.modulus {
+            let (raw, values) = to_raw(&complex);
+            self.bars = field_bars(raw, values, k_cap + 1, modulus)
+                .into_iter()
+                .map(|(degree, birth, death)| StepBar { degree, birth, death })
+                .collect();
+        }
+        self.local = LocalSpectral::new(complex, k_cap + 1, Some(l_max)).over(ring);
+    }
+}
+
+/// The barcode of `raw` (with `values`) over `Z/modulus`, up to degree `k_top`.
+fn field_bars(raw: RawChain, values: Vec<f64>, k_top: usize, modulus: u64) -> Vec<(usize, usize, Option<usize>)> {
     use phlite::fields::{Z2, ZP};
-    let k_max = k_max.unwrap_or(l_max).min(l_max);
-    let (raw, values, tuples) = reachability_complex(graph, l_max, k_max);
-    let local = LocalSpectral::new(to_integral(&raw, &values), k_max + 1, Some(l_max));
-    let Some(modulus) = modulus else {
-        return (Box::new(Padded { inner: local, l_max }), tuples);
-    };
-    let k_top = k_max + 1;
-    let bars = match modulus {
+    match modulus {
         2 => bars_of::<Z2>(raw, values, k_top),
         3 => bars_of::<ZP<3>>(raw, values, k_top),
         5 => bars_of::<ZP<5>>(raw, values, k_top),
@@ -258,72 +471,145 @@ pub fn mpss_backend(
         13 => bars_of::<ZP<13>>(raw, values, k_top),
         251 => bars_of::<ZP<251>>(raw, values, k_top),
         other => panic!("unsupported modulus {other}, expected one of {MODULI:?}"),
-    };
-    let bars: Vec<StepBar> = bars.into_iter().map(|(degree, birth, death)| StepBar { degree, birth, death }).collect();
-    let backend = WithGenerators {
-        entries: BarcodeSpectral::new(&bars, l_max + 1, k_max + 1, Some(l_max)),
-        generators: Padded { inner: local.over(Ring::Mod(modulus)), l_max },
-    };
-    (Box::new(backend), tuples)
+    }
 }
 
-/// A backend over every length `0..=l_max`, though the complex may have no tuples as long as `l_max`.
-struct Padded<B> {
-    inner: B,
+/// An explicit complex over Z as a [`RawChain`] with its values (the steps).
+fn to_raw(complex: &IntegralFiltered) -> (RawChain, Vec<f64>) {
+    let mut raw = RawChain {
+        dimensions: complex.degree.iter().map(|&d| d as i64).collect(),
+        indptr: Vec::with_capacity(complex.degree.len() + 1),
+        indices: vec![],
+        coefficients: Some(vec![]),
+    };
+    raw.indptr.push(0);
+    for row in &complex.boundary {
+        for &(f, x) in row {
+            raw.indices.push(f as i64);
+            raw.coefficients.as_mut().expect("set").push(x);
+        }
+        raw.indptr.push(raw.indices.len() as i64);
+    }
+    (raw, complex.step.iter().map(|&s| s as f64).collect())
+}
+
+/// The MPSS of an [`Mpss`] session up to a length: a [`SpectralBackend`] (cells numbered as the session's tuples).
+pub struct MpssView {
+    data: Arc<RwLock<Session>>,
     l_max: usize,
+    k_cap: usize,
+    /// Over a field, the entries (from the barcode up to `l_max`)
+    barcode: Option<BarcodeSpectral>,
 }
 
-impl<B: SpectralBackend> SpectralBackend for Padded<B> {
+impl MpssView {
+    /// The length the view goes up to.
+    pub fn l_max(&self) -> usize {
+        self.l_max
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Session> {
+        self.data.read().expect("not poisoned")
+    }
+
+    /// Whether `E^r_l` is determined by the tuples up to the view's length.
+    fn known(&self, r: usize, l: usize) -> bool {
+        l + r <= self.l_max + 1
+    }
+}
+
+impl SpectralBackend for MpssView {
     fn n_steps(&self) -> usize {
         self.l_max + 1
     }
 
     fn n_degrees(&self) -> usize {
-        self.inner.n_degrees()
+        self.k_cap + 1
     }
 
-    fn entry(&self, r: usize, p: usize, k: usize) -> Result<Option<Group>, Overflow> {
-        if p < self.inner.n_steps() {
-            self.inner.entry(r, p, k)
-        } else {
-            Ok(known_empty(r, p, self.l_max))
+    fn entry(&self, r: usize, l: usize, k: usize) -> Result<Option<Group>, Overflow> {
+        if let Some(barcode) = &self.barcode {
+            return barcode.entry(r, l, k);
         }
-    }
-
-    fn differential(&self, r: usize, p: usize, k: usize) -> Result<Option<Group>, Overflow> {
-        if p < self.inner.n_steps() {
-            self.inner.differential(r, p, k)
-        } else {
-            Ok(known_empty(r, p, self.l_max))
+        if r >= 1 && !self.known(r, l) {
+            return Ok(None);
         }
-    }
-
-    fn generators(&self, r: usize, p: usize, k: usize) -> Result<Option<(Group, Vec<ChainGenerator>)>, Overflow> {
-        if p < self.inner.n_steps() {
-            self.inner.generators(r, p, k)
-        } else {
-            Ok(known_empty(r, p, self.l_max).map(|g| (g, vec![])))
+        let session = self.read();
+        if l >= session.local.n_steps() {
+            return Ok(Some(Group::default()));
         }
-    }
-
-    fn classify(&self, r: usize, p: usize, k: usize, chain: &[(usize, i64)]) -> Result<Option<Vec<i128>>, Overflow> {
-        if p < self.inner.n_steps() {
-            self.inner.classify(r, p, k, chain)
-        } else {
-            Ok(known_empty(r, p, self.l_max).filter(|_| chain.is_empty()).map(|_| vec![]))
+        if let Some(group) = session.entries.lock().expect("not poisoned").get(&(r, l, k)) {
+            return Ok(Some(group.clone()));
         }
+        let group = session.local.entry(r, l, k)?;
+        if let Some(group) = &group {
+            session.entries.lock().expect("not poisoned").insert((r, l, k), group.clone());
+        }
+        Ok(group)
     }
 
-    fn has_generators(&self) -> bool {
-        self.inner.has_generators()
-    }
-
-    fn boundary(&self, chain: &[(usize, i64)]) -> Option<Vec<(usize, i64)>> {
-        self.inner.boundary(chain)
+    fn differential(&self, r: usize, l: usize, k: usize) -> Result<Option<Group>, Overflow> {
+        if let Some(barcode) = &self.barcode {
+            return barcode.differential(r, l, k);
+        }
+        if !self.known(r, l) {
+            return Ok(None);
+        }
+        if k == 0 || l < r {
+            return Ok(Some(Group::default()));
+        }
+        // Zero unless both ends are non-zero (as LocalSpectral checks, but through the cache)
+        let is_zero = |e: Option<Group>| e.is_some_and(|g| g.is_zero());
+        if is_zero(self.entry(r, l, k)?) || is_zero(self.entry(r, l - r, k - 1)?) {
+            return Ok(Some(Group::default()));
+        }
+        let session = self.read();
+        if let Some(group) = session.differentials.lock().expect("not poisoned").get(&(r, l, k)) {
+            return Ok(Some(group.clone()));
+        }
+        let group = session.local.differential(r, l, k)?;
+        if let Some(group) = &group {
+            session.differentials.lock().expect("not poisoned").insert((r, l, k), group.clone());
+        }
+        Ok(group)
     }
 
     fn degenerates_at(&self) -> Option<usize> {
-        self.inner.degenerates_at()
+        match &self.barcode {
+            Some(barcode) => barcode.degenerates_at(),
+            // d^r goes down r lengths, so from r = l_max + 1 it has nowhere to go
+            None => Some(self.l_max + 1),
+        }
+    }
+
+    fn generators(&self, r: usize, l: usize, k: usize) -> Result<Option<(Group, Vec<ChainGenerator>)>, Overflow> {
+        if r >= 1 && !self.known(r, l) {
+            return Ok(None);
+        }
+        let session = self.read();
+        if l >= session.local.n_steps() {
+            return Ok(Some((Group::default(), vec![])));
+        }
+        session.local.generators(r, l, k)
+    }
+
+    fn classify(&self, r: usize, l: usize, k: usize, chain: &[(usize, i64)]) -> Result<Option<Vec<i128>>, Overflow> {
+        if r >= 1 && !self.known(r, l) {
+            return Ok(None);
+        }
+        let session = self.read();
+        if l >= session.local.n_steps() {
+            return Ok(chain.is_empty().then(Vec::new));
+        }
+        session.local.classify(r, l, k, chain)
+    }
+
+    fn has_generators(&self) -> bool {
+        true
+    }
+
+    fn boundary(&self, chain: &[(usize, i64)]) -> Option<Vec<(usize, i64)>> {
+        self.read().local.boundary(chain)
     }
 }
 
@@ -341,6 +627,75 @@ pub fn largest_finite_distance(graph: &MagnitudeGraph) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session raised and lowered gives, at each length, what the one-shot functions compute from scratch: every
+    /// entry and differential, over fields and the integers, with unit and weighted lengths; cells keep their numbers.
+    #[test]
+    fn sessions_match_computing_from_scratch() {
+        let cycle = |n: u32| (0..n).map(|i| (i, (i + 1) % n, 1)).collect::<Vec<_>>();
+        let mut sphere = cycle(4);
+        sphere.extend((0..4).flat_map(|i| [(4, i, 1), (5, i, 1)]));
+        let graphs: Vec<(usize, Vec<(u32, u32, u32)>)> = vec![
+            (6, sphere),
+            (4, cycle(4)),
+            (4, vec![(0, 1, 2), (1, 2, 1), (2, 3, 3), (3, 0, 1), (0, 2, 2), (2, 0, 1)]),
+        ];
+        for (n, edges) in graphs {
+            let graph = MagnitudeGraph::weighted(n, &edges);
+            for modulus in [None, Some(2), Some(3)] {
+                let session = Mpss::new(graph.clone(), None, modulus);
+                let mut tuples: Vec<Vec<u32>> = vec![];
+                for l_max in [2, 5, 3, 7, 6] {
+                    let view = session.view(l_max);
+                    assert_eq!(view.n_steps(), l_max + 1);
+                    // Cells keep their numbers as the session grows
+                    let now = session.tuples_from(0);
+                    assert_eq!(now[..tuples.len()], tuples[..]);
+                    tuples = now;
+                    let r_max = l_max + 1;
+                    match modulus {
+                        Some(p) => {
+                            let pages = mpss_pages(&graph, l_max, None, r_max, p);
+                            for r in 1..=r_max {
+                                for l in 0..=l_max {
+                                    for k in 0..=l {
+                                        let got = view.entry(r, l, k).unwrap().map(|g| g.rank);
+                                        assert_eq!(got, pages[r - 1][l][k], "{edges:?} mod {p}, l_max {l_max}: E^{r} ({k}, {l})");
+                                    }
+                                }
+                            }
+                        }
+                        None => {
+                            let pages = mpss_integral(&graph, l_max, None, r_max).unwrap();
+                            let scratch = LocalSpectral::new(integral_complex(&graph, l_max, l_max), l_max + 1, Some(l_max));
+                            for r in 1..=r_max {
+                                for l in 0..=l_max {
+                                    for k in 0..=l {
+                                        let at = format!("{edges:?} over Z, l_max {l_max}: E^{r} ({k}, {l})");
+                                        assert_eq!(view.entry(r, l, k).unwrap(), pages[r - 1][l][k], "{at}");
+                                        if l < scratch.n_steps() {
+                                            assert_eq!(view.differential(r, l, k).unwrap(), scratch.differential(r, l, k).unwrap(), "d of {at}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Counting without listing: what is listed up to 7, and more for 9 than for 7
+                let counts = session.tuple_counts(7);
+                assert_eq!(counts.iter().sum::<usize>(), session.n_tuples());
+                assert_eq!(session.tuple_counts(9)[..=7], counts[..]);
+                assert_eq!(session.listed(), Some(7));
+                // Raising again reuses the integral entries computed (the cache only grows)
+                if modulus.is_none() {
+                    let cached = session.read().entries.lock().unwrap().len();
+                    let _ = session.view(7).entry(1, 3, 2);
+                    assert_eq!(session.read().entries.lock().unwrap().len(), cached);
+                }
+            }
+        }
+    }
 
     /// Eliminating unit pairs in each window (the default) gives the same entries and differentials as the whole
     /// windows, over Z and Z/p, with unit and weighted lengths.

@@ -117,6 +117,29 @@ check('magnitude: edge lengths from integer weights change the geodesics', () =>
   assert.equal(ss.mpss.pages[0].table[2][2]?.rank ?? 0, 0);
 });
 
+check('MpssSession: raising and lowering the length gives what computing afresh does', () => {
+  // The path-homology sphere without s -> t: E^2 has the sphere at (k, l) = (2, 2), killed on E^3 by (3, 5)
+  const edges = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 0], [4, 1], [4, 2], [4, 3], [5, 0], [5, 1], [5, 2], [5, 3]];
+  const s = Uint32Array.from(edges.map((e) => e[0]));
+  const t = Uint32Array.from(edges.map((e) => e[1]));
+  const w = new Float64Array(edges.length).fill(1);
+  for (const modulus of [0, 2]) {
+    const session = new m.MpssSession(6, s, t, w, false, modulus);
+    for (const lMax of [3, 7, 5, 8]) {
+      const got = session.pages(lMax, 8, 0).mpss;
+      const afresh = m.mpss(6, s, t, w, false, lMax, modulus, 8, 0).mpss;
+      assert.deepEqual(got.pages, afresh.pages, `modulus ${modulus}, length ${lMax}`);
+      assert.equal(got.tuple_counts.length, lMax + 2);
+      assert.equal(got.n_tuples, got.tuple_counts.slice(0, lMax + 1).reduce((a, b) => a + b, 0));
+    }
+    assert.equal(session.listed(), 8);
+    const e2 = session.pages(7, 8, 0).mpss.pages[1].table;
+    assert.equal(e2[2][2].rank, 1);
+    assert.equal(e2[5][3].rank, 1);
+    session.free();
+  }
+});
+
 if (failures) {
   console.log(`${failures} failed`);
   process.exit(1);
