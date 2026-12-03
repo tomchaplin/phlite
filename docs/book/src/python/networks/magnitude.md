@@ -23,8 +23,10 @@ magnitude(G, l_max=6, modulus=[2, 3, 251])                # several fields at on
 magnitude(G, l_max=8, pairs=[(0, 3)], by_pair=True)       # only the tuples from 0 to 3 (much cheaper)
 ```
 
-Graphs are networkx `DiGraph`s (undirected ones through `.to_directed()`) or `(n_vertices, edges)`; edge weights are
-ignored (every edge has length 1). `magnitude` returns a `MagnitudeHomology` (a dict of them with `by_pair` or several
+Graphs are networkx `DiGraph`s (undirected ones through `.to_directed()`) or `(n_vertices, edges)`. Every edge has
+length 1, unless `weighted=True`: then each edge has length its weight, giving the shortest-path quasimetric, and the
+weights must be positive integers, so that lengths add up exactly (as does `magnitude_path_spectral_sequence`).
+`magnitude` returns a `MagnitudeHomology` (a dict of them with `by_pair` or several
 moduli), with `rank`, `group`, `torsion`, `magnitude_coefficients`, `to_array` and `table`.
 
 ## The magnitude-path spectral sequence

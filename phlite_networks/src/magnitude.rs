@@ -1,6 +1,7 @@
 //! Magnitude homology of directed graphs (Hepworth and Willerton, *Categorifying the magnitude of a graph*, 2017).
 //!
-//! For a digraph `G` with its shortest-path (quasi-)metric `d` (every edge has length 1), the magnitude chain group
+//! For a digraph `G` with its shortest-path (quasi-)metric `d` (every edge of length 1, or of a positive integer
+//! length given with it, [`MagnitudeGraph::weighted`]), the magnitude chain group
 //! `MC_{k,l}` is free on the tuples `(x_0, ..., x_k)` of vertices with `x_i ≠ x_{i+1}`, every `d(x_i, x_{i+1})` finite,
 //! and total length `d(x_0, x_1) + ... + d(x_{k-1}, x_k) = l`. The differential is `∂ = Σ_{i=1}^{k-1} (-1)^i ∂_i`,
 //! where `∂_i` deletes `x_i` if it lies on a geodesic from `x_{i-1}` to `x_{i+1}` (so the length doesn't change) and
@@ -8,7 +9,7 @@
 //! `MC_{*,l}(s, t)`, one for each pair of vertices and length, each reduced on its own.
 //!
 //! How it is computed:
-//! * Distances by breadth-first search from every vertex.
+//! * Distances by breadth-first search from every vertex (petgraph's Dijkstra's algorithm, with edge lengths).
 //! * The tuples starting at `s` by depth-first search, trying vertices in increasing order, so the tuples of each
 //!   piece and size come out in lexicographic order and a face is found by binary search (as Perseus 6 does). With
 //!   a set of pairs, a tuple is only extended while some target is still within reach of the length left.
@@ -34,7 +35,9 @@ use rayon::prelude::*;
 /// An infinite distance: no directed path.
 pub const UNREACHABLE: u32 = u32::MAX;
 
-/// A digraph with its shortest-path distances (every edge of length 1).
+/// A digraph with its shortest-path distances: every edge of length 1 ([`MagnitudeGraph::new`]), or of a positive
+/// integer length ([`MagnitudeGraph::weighted`]). Lengths are integers so that sums of them are exact: the grading
+/// and the geodesic test (`d(a, x) + d(x, b) = d(a, b)`) depend on it.
 #[derive(Debug, Clone)]
 pub struct MagnitudeGraph {
     n: usize,
@@ -68,6 +71,40 @@ impl MagnitudeGraph {
                             queue.push_back(b);
                         }
                     }
+                }
+                d
+            })
+            .collect();
+        Self { n, distances }
+    }
+
+    /// The digraph on `n` vertices with these edges `(source, target, length)`, each length positive, and its
+    /// shortest-path quasimetric (petgraph's Dijkstra's algorithm from every vertex, in parallel). Self-loops are
+    /// ignored, and of repeated edges the shortest counts.
+    ///
+    /// # Panics
+    /// If an edge has an endpoint outside `0..n` or length 0, or a distance reaches [`UNREACHABLE`].
+    pub fn weighted(n: usize, edges: &[(u32, u32, u32)]) -> Self {
+        use petgraph::{algo::dijkstra, graph::NodeIndex, Graph};
+        let mut digraph: Graph<(), u32> = Graph::with_capacity(n, edges.len());
+        for _ in 0..n {
+            digraph.add_node(());
+        }
+        for &(a, b, w) in edges {
+            assert!((a as usize) < n && (b as usize) < n, "edge ({a}, {b}) outside 0..{n}");
+            assert!(w > 0, "edge ({a}, {b}) has length 0; lengths must be positive");
+            if a != b {
+                digraph.add_edge(NodeIndex::new(a as usize), NodeIndex::new(b as usize), w);
+            }
+        }
+        // Dijkstra's algorithm from every vertex, in parallel (lengths are positive, so no need for Johnson's)
+        let distances: Vec<u32> = (0..n)
+            .into_par_iter()
+            .flat_map_iter(|s| {
+                let mut d = vec![UNREACHABLE; n];
+                for (b, length) in dijkstra(&digraph, NodeIndex::new(s), None, |e| u64::from(*e.weight())) {
+                    d[b.index()] =
+                        u32::try_from(length).ok().filter(|&x| x != UNREACHABLE).expect("distances below u32::MAX");
                 }
                 d
             })
@@ -637,6 +674,59 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// With every length 1, the weighted graph is the unweighted one.
+    #[test]
+    fn unit_lengths_are_unweighted() {
+        let edges = vec![(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3), (3, 1)];
+        let weighted: Vec<(u32, u32, u32)> = edges.iter().map(|&(a, b)| (a, b, 1)).collect();
+        assert_eq!(MagnitudeGraph::new(4, &edges).distances, MagnitudeGraph::weighted(4, &weighted).distances);
+    }
+
+    /// Weighted graphs against brute force, which reads only the distances.
+    #[test]
+    fn weighted_graphs_match_brute_force() {
+        let graphs: Vec<(usize, Vec<(u32, u32, u32)>)> = vec![
+            // A 4-cycle with one long edge: the short way round is a geodesic, the long edge isn't
+            (4, vec![(0, 1, 1), (1, 2, 1), (2, 3, 1), (0, 3, 3), (3, 0, 2), (2, 0, 1)]),
+            // A triangle whose long side ties with the way round (2 = 1 + 1)
+            (3, vec![(0, 1, 1), (1, 2, 1), (0, 2, 2), (2, 0, 1), (1, 0, 3)]),
+            // Repeated edges (the shorter counts)
+            (
+                5,
+                vec![(0, 1, 2), (1, 0, 1), (1, 2, 1), (2, 3, 3), (3, 1, 1), (2, 4, 2), (4, 0, 1), (0, 2, 2), (0, 2, 5)],
+            ),
+        ];
+        for (n, edges) in graphs {
+            let graph = MagnitudeGraph::weighted(n, &edges);
+            for l_max in 0..7 {
+                let query = MagnitudeQuery { l_max, ..Default::default() };
+                for parallel in [false, true] {
+                    let got = total_ranks(&magnitude_ranks(&graph, &query, &[2], parallel), 0, l_max, None);
+                    assert_eq!(got, brute_force(&graph, l_max), "{edges:?} l_max {l_max} parallel {parallel}");
+                }
+            }
+        }
+    }
+
+    /// Scaling every length by `c` scales the grading: `MH_{k,cl}` of the scaled graph is `MH_{k,l}`, and the other
+    /// lengths are zero.
+    #[test]
+    fn scaling_lengths_scales_the_grading() {
+        let edges = vec![(0, 1), (1, 0), (1, 2), (2, 3), (3, 1), (2, 4), (4, 0), (0, 2)];
+        let scaled: Vec<(u32, u32, u32)> = edges.iter().map(|&(a, b)| (a, b, 3)).collect();
+        let unit_query = MagnitudeQuery { l_max: 3, ..Default::default() };
+        let unit = total_ranks(&magnitude_ranks(&MagnitudeGraph::new(5, &edges), &unit_query, &[2], false), 0, 3, None);
+        let scaled_query = MagnitudeQuery { l_max: 9, ..Default::default() };
+        let scaled_graph = MagnitudeGraph::weighted(5, &scaled);
+        let big = total_ranks(&magnitude_ranks(&scaled_graph, &scaled_query, &[2], false), 0, 9, None);
+        for (l, row) in big.iter().enumerate() {
+            for (k, &r) in row.iter().enumerate() {
+                let want = if l % 3 == 0 { unit[l / 3].get(k).copied().unwrap_or(0) } else { 0 };
+                assert_eq!(r, want, "MH_{k},{l}");
+            }
+        }
     }
 
     #[test]

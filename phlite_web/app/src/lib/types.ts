@@ -180,8 +180,9 @@ export type Job =
       /** Join consecutive frames by intersections rather than unions. */
       intersection: boolean;
     }
-  | { pipeline: 'mpss'; n: number; sources: Uint32Array; targets: Uint32Array; lMax: number; modulus: number; rMax: number }
-  | { pipeline: 'magnitude'; n: number; sources: Uint32Array; targets: Uint32Array; lMax: number; integral: boolean }
+  /** Magnitude: every edge of length 1, or (`weighted`) of its weight, which must then be a positive integer. */
+  | { pipeline: 'mpss'; n: number; sources: Uint32Array; targets: Uint32Array; weights: Float64Array; weighted: boolean; lMax: number; modulus: number; rMax: number }
+  | { pipeline: 'magnitude'; n: number; sources: Uint32Array; targets: Uint32Array; weights: Float64Array; weighted: boolean; lMax: number; integral: boolean }
   | { pipeline: 'grpph'; n: number; sources: Uint32Array; targets: Uint32Array; weights: Float64Array; grounded: boolean; options: AlgoOptions }
   | {
       pipeline: 'network';

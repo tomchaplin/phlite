@@ -72,13 +72,13 @@
       id: 'magnitude',
       name: 'Magnitude homology',
       about:
-        'Magnitude homology (Hepworth and Willerton): tuples of nodes, consecutive ones distinct, graded by the total length of shortest paths through them, every edge of length 1. A table of ranks, not a barcode; over the integers it finds torsion (rare: the smallest known graphs with any have 15 nodes).',
+        'Magnitude homology (Hepworth and Willerton): tuples of nodes, consecutive ones distinct, graded by the total length of shortest paths through them: every edge of length 1, or of its weight when the weights are all positive integers (sums of lengths must be exact). A table of ranks, not a barcode; over the integers it finds torsion (rare: the smallest known graphs with any have 15 nodes).',
     },
     {
       id: 'mpss',
       name: 'Magnitude-path spectral sequence',
       about:
-        'The spectral sequence of the reachability complex filtered by length (Asao; Hepworth and Roff): E¹ is magnitude homology, E² bigraded path homology, converging to reachability homology. Every entry as a group, over a field or the integers, with generators: chains of tuples of nodes. Every edge has length 1; best on small digraphs.',
+        'The spectral sequence of the reachability complex filtered by length (Asao; Hepworth and Roff): E¹ is magnitude homology, E² bigraded path homology, converging to reachability homology. Every entry as a group, over a field or the integers, with generators: chains of tuples of nodes. Every edge of length 1, or of its weight when the weights are all positive integers; best on small digraphs.',
     },
     {
       id: 'u-flag',
@@ -130,17 +130,23 @@
   const mpssBar = $derived.by((): Bar | null => {
     const t = mpssTuple;
     if (complex !== 'mpss' || !t) return null;
-    // Each step along a shortest directed path (every edge of length 1), or straight if there is none
-    const out = new Map<number, number[]>();
-    for (const e of g.edges) out.set(e.s, [...(out.get(e.s) ?? []), e.t]);
+    // Each step along a shortest directed path (by the lengths used), or straight if there is none
+    const out = new Map<number, [number, number][]>();
+    for (const e of g.edges) if (e.s !== e.t) out.set(e.s, [...(out.get(e.s) ?? []), [e.t, weightedLengths ? e.w : 1]]);
     const geodesic = (a: number, b: number): number[] => {
+      // Dijkstra's algorithm (small graphs: the closest unsettled node by a scan)
+      const dist = new Map<number, number>([[a, 0]]);
       const previous = new Map<number, number>([[a, a]]);
-      const queue = [a];
-      while (queue.length && !previous.has(b)) {
-        const u = queue.shift()!;
-        for (const v of out.get(u) ?? []) if (!previous.has(v)) (previous.set(v, u), queue.push(v));
+      const done = new Set<number>();
+      while (!done.has(b)) {
+        let u = -1;
+        for (const [v, d] of dist) if (!done.has(v) && (u < 0 || d < dist.get(u)!)) u = v;
+        if (u < 0) break;
+        done.add(u);
+        for (const [v, w] of out.get(u) ?? [])
+          if (!done.has(v) && !(dist.get(v)! <= dist.get(u)! + w)) (dist.set(v, dist.get(u)! + w), previous.set(v, u));
       }
-      if (!previous.has(b)) return [a, b];
+      if (!done.has(b)) return [a, b];
       const path = [b];
       while (path[0] !== a) path.unshift(previous.get(path[0])!);
       return path;
@@ -156,6 +162,17 @@
   });
   let lMax = $state(4);
   let integral = $state(false);
+  /** Magnitude: each edge of length its weight rather than 1 (when the weights are all positive integers). */
+  let useWeights = $state(false);
+  const MAX_LENGTH = 65535;
+  const integerWeights = $derived(g.edges.length > 0 && g.edges.every((e) => Number.isInteger(e.w) && e.w >= 1 && e.w <= MAX_LENGTH));
+  const weightedLengths = $derived(useWeights && integerWeights);
+  /** The longest length offered: as many steps as with unit lengths, each of the shortest edge's length. */
+  const lScale = $derived(weightedLengths ? Math.min(...g.edges.map((e) => e.w)) : 1);
+  const lMaxTop = $derived((complex === 'mpss' ? 8 : 10) * lScale);
+  $effect(() => {
+    if (lMax > lMaxTop) lMax = lMaxTop;
+  });
   const pathHomology = $derived(complex === 'grpph' || complex === 'pph');
   const shortestPath = $derived(complex === 'grpph' || complex === 'grounded-flag' || (choosesFiltration && pathFiltration));
   /** PPH of the shortest-path filtration in H₀ and H₁ is GrPPH without the grounding (as Python's `pph`). */
@@ -259,13 +276,14 @@
       weights: Float64Array.from(g.edges.map((e) => e.w)),
       options: $state.snapshot(options),
     };
-    if (complex === 'magnitude') return { pipeline: 'magnitude', n: graph.n, sources: graph.sources, targets: graph.targets, lMax, integral };
+    const lengths = { weights: graph.weights, weighted: weightedLengths };
+    if (complex === 'magnitude') return { pipeline: 'magnitude', n: graph.n, sources: graph.sources, targets: graph.targets, ...lengths, lMax, integral };
     if (zigzag)
       return {
         pipeline: 'network-zigzag', n: graph.n, sources: graph.sources, targets: graph.targets, weights: graph.weights,
         directed: complex === 'zz-flag', width: zzWidth, step: zzStep, maxDim: Math.min(maxDim, 2), intersection: zzIntersection,
       };
-    if (complex === 'mpss') return { pipeline: 'mpss', n: graph.n, sources: graph.sources, targets: graph.targets, lMax, modulus: mpssModulus, rMax: 8 };
+    if (complex === 'mpss') return { pipeline: 'mpss', n: graph.n, sources: graph.sources, targets: graph.targets, ...lengths, lMax, modulus: mpssModulus, rMax: 8 };
     if (viaGrpph) return { pipeline: 'grpph', grounded: complex === 'grpph', ...graph };
     if (undirected) {
       const kind: GraphKind = pathFiltration ? 'flag-sp' : 'flag';
@@ -280,7 +298,7 @@
     };
   });
   // Moving a node changes nothing to compute
-  const jobKey = $derived(job ? JSON.stringify([g.nodes.length, g.edges, options, complex, maxDim, pathFiltration, lMax, integral, mpssModulus, zzWidth, zzStep, zzIntersection]) : '');
+  const jobKey = $derived(job ? JSON.stringify([g.nodes.length, g.edges, options, complex, maxDim, pathFiltration, lMax, integral, weightedLengths, mpssModulus, zzWidth, zzStep, zzIntersection]) : '');
   $effect(() => {
     jobKey;
     const j = untrack(() => job);
@@ -489,8 +507,29 @@ c,a,2</pre>
           </select>
         </label>
       {/if}
+      {#if complex === 'mpss' || complex === 'magnitude'}
+        <div class="field"><span>Edge lengths</span>
+          <Segmented
+            label="Edge lengths"
+            value={weightedLengths ? 'weights' : 'unit'}
+            options={[
+              { id: 'unit', label: 'All 1', title: 'Every edge of length 1: the graph metric' },
+              {
+                id: 'weights',
+                label: 'Weights',
+                title: integerWeights
+                  ? 'Each edge of length its weight: the shortest-path quasimetric'
+                  : `Only when every weight is a whole number from 1 to ${MAX_LENGTH} (lengths must add up exactly)`,
+                disabled: !integerWeights,
+              },
+            ]}
+            onchange={(v) => (useWeights = v === 'weights')}
+          />
+        </div>
+        {#if useWeights && !integerWeights}<p class="note">Not every weight is a whole number from 1 to {MAX_LENGTH}, so every edge has length 1.</p>{/if}
+      {/if}
       {#if complex === 'mpss'}
-        <label class="field"><span>Tuples up to length</span><input type="range" min="1" max="8" bind:value={lMax} /><span>{lMax}</span></label>
+        <label class="field"><span>Tuples up to length</span><input type="range" min="1" max={lMaxTop} bind:value={lMax} /><span>{lMax}</span></label>
         <label class="field"><span>Coefficients</span>
           <select bind:value={mpssModulus}>
             <option value={0}>ℤ (the integers: torsion)</option>
@@ -498,7 +537,7 @@ c,a,2</pre>
           </select>
         </label>
       {:else if complex === 'magnitude'}
-        <label class="field"><span>Up to length</span><input type="range" min="1" max="10" bind:value={lMax} /><span>{lMax}</span></label>
+        <label class="field"><span>Up to length</span><input type="range" min="1" max={lMaxTop} bind:value={lMax} /><span>{lMax}</span></label>
         <label class="field"><span>Over the integers</span><input type="checkbox" bind:checked={integral} /></label>
       {:else if zigzag}
         <label class="field"><span>Window of time</span><input type="number" min="0" step="0.5" bind:value={zzWidth} /></label>

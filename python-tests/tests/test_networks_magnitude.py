@@ -144,3 +144,53 @@ def test_result_object():
     assert integral.integral and integral["free"] == integral[:] and integral.group(0, 0) == "Z^3"
     both = magnitude(3, [(0, 1), (1, 2), (2, 0)], l_max=2, modulus=[2, 3])
     assert set(both) == {2, 3} and both[3].modulus == 3
+
+
+# ---- Edge lengths (weighted=True) ----
+
+CYCLE_EDGES = [(0, 1), (1, 0), (1, 2), (2, 3), (3, 1), (2, 4), (4, 0), (0, 2)]
+
+
+def test_weights_are_ignored_unless_weighted():
+    weighted = [(a, b, 2.5) for a, b in CYCLE_EDGES]
+    assert magnitude(5, weighted, l_max=4) == magnitude(5, CYCLE_EDGES, l_max=4)
+
+
+def test_unit_weights_are_unweighted():
+    weighted = [(a, b, 1) for a, b in CYCLE_EDGES]
+    assert magnitude(5, weighted, l_max=4, weighted=True) == magnitude(5, CYCLE_EDGES, l_max=4)
+
+
+def test_scaling_lengths_scales_the_grading():
+    """Every length times 3: MH_{k,3l} is MH_{k,l} of the unit graph, and other lengths are zero."""
+    unit = magnitude(5, CYCLE_EDGES, l_max=3)
+    scaled = magnitude(5, [(a, b, 3) for a, b in CYCLE_EDGES], l_max=9, weighted=True)
+    for l in range(10):
+        for k in range(l + 1):
+            want = unit.rank(k, l // 3) if l % 3 == 0 and k <= l // 3 else 0
+            assert scaled.rank(k, l) == want, (k, l)
+
+
+def test_lengths_change_the_geodesics():
+    """A path 0 -> 1 -> 2 with a shortcut 0 -> 2. With the shortcut of length 2 (its weight), 1 lies on a geodesic
+    from 0 to 2, so (0, 1, 2) bounds (0, 2) and the pair has no homology at l = 2. With every edge of length 1 it
+    doesn't, and (0, 1, 2) is a cycle in MH_{2,2}."""
+    edges = [(0, 1, 1), (1, 2, 1), (0, 2, 2)]
+    weighted = magnitude(3, edges, l_max=2, weighted=True, by_pair=True)
+    unit = magnitude(3, edges, l_max=2, by_pair=True)
+    assert (0, 2) not in weighted or weighted[(0, 2)].rank(2, 2) == weighted[(0, 2)].rank(1, 2) == 0
+    assert unit[(0, 2)].rank(2, 2) == 1
+
+
+def test_networkx_weights():
+    G = nx.DiGraph()
+    G.add_weighted_edges_from([(a, b, 2) for a, b in CYCLE_EDGES])
+    assert magnitude(G, l_max=6, weighted=True) == magnitude(5, [(a, b, 2) for a, b in CYCLE_EDGES], l_max=6, weighted=True)
+
+
+def test_non_integer_lengths_are_refused():
+    import pytest
+
+    for w in [0.5, 0, 1.5]:
+        with pytest.raises(ValueError, match="positive"):
+            magnitude(3, [(0, 1, w), (1, 2, 1)], l_max=2, weighted=True)

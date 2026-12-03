@@ -1106,37 +1106,28 @@ struct PageOut {
 /// `E^1` (magnitude homology), `E^2` (bigraded path homology), ... up to `r_max` or until it degenerates, each entry
 /// `E^r_{k,l}` (degree `k`, length `l`) as a group, over `Z/modulus` or (`modulus` 0) the integers, with a generator
 /// for each cyclic summand (chains of tuples of nodes) while the complex has at most `generator_tuples` tuples, and the
-/// non-zero differentials `d^r: E^r_{k,l} -> E^r_{k-1,l-r}` with their images. Edge lengths are 1.
+/// non-zero differentials `d^r: E^r_{k,l} -> E^r_{k-1,l-r}` with their images. Edge lengths are 1, or (`weighted`)
+/// the weights, which must then be positive integers ([`magnitude_graph`]).
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn mpss(
     n: u32,
     sources: &[u32],
     targets: &[u32],
+    weights: &[f64],
+    weighted: bool,
     l_max: usize,
     modulus: u32,
     r_max: usize,
     generator_tuples: usize,
 ) -> Result<JsValue, JsError> {
-    use phlite_networks::magnitude::MagnitudeGraph;
     use phlite_networks::mpss::mpss_backend;
-    if sources.len() != targets.len() {
-        return Err(err("sources and targets must have the same length"));
-    }
-    let mut edges = vec![];
-    for (&s, &t) in sources.iter().zip(targets) {
-        if s >= n || t >= n {
-            return Err(err(format!("Edge {s} → {t} has a node out of range")));
-        }
-        if s != t {
-            edges.push((s, t));
-        }
-    }
+    let (graph, n_edges) = magnitude_graph(n, sources, targets, weights, weighted)?;
     let modulus = match modulus {
         0 => None,
         p if phlite_networks::magnitude::MODULI.contains(&(p as u64)) => Some(p as u64),
         p => return Err(err(format!("Unsupported modulus {p}: 0 (the integers), 2, 3, 5, 7, 11, 13 or 251"))),
     };
-    let graph = MagnitudeGraph::new(n as usize, &edges);
     let (backend, tuples) = mpss_backend(&graph, l_max, None, modulus);
     let with_generators = tuples.len() <= generator_tuples;
     let overflow = |e: phlite::integral::Overflow| err(e.to_string());
@@ -1199,8 +1190,8 @@ pub fn mpss(
     Out {
         bars: vec![],
         summary: format!(
-            "The magnitude-path spectral sequence of {n} nodes and {} edges, tuples up to length {l_max} ({} of them), over {}",
-            edges.len(),
+            "The magnitude-path spectral sequence of {n} nodes and {n_edges} edges{}, tuples up to length {l_max} ({} of them), over {}",
+            if weighted { " (lengths: the weights)" } else { "" },
             tuples.len(),
             modulus.map_or("Z".to_string(), |p| format!("Z/{p}"))
         ),
@@ -1217,6 +1208,48 @@ pub fn mpss(
     .map_err(|e| err(e.to_string()))
 }
 
+/// The digraph for [`magnitude`] and [`mpss`], with its number of edges (self-loops dropped): every edge of length 1,
+/// or, if `weighted`, of its weight, which must be a positive integer (sums of lengths must be exact).
+fn magnitude_graph(
+    n: u32,
+    sources: &[u32],
+    targets: &[u32],
+    weights: &[f64],
+    weighted: bool,
+) -> Result<(phlite_networks::magnitude::MagnitudeGraph, usize), JsError> {
+    use phlite_networks::magnitude::MagnitudeGraph;
+    if sources.len() != targets.len() || (weighted && weights.len() != sources.len()) {
+        return Err(err("sources, targets and weights must have the same length"));
+    }
+    let mut edges = vec![];
+    for (i, (&s, &t)) in sources.iter().zip(targets).enumerate() {
+        if s >= n || t >= n {
+            return Err(err(format!("Edge {s} → {t} has a node out of range")));
+        }
+        let length = if weighted {
+            let w = weights[i];
+            if !(w >= 1.0 && w.fract() == 0.0 && w <= f64::from(u16::MAX)) {
+                return Err(err(format!(
+                    "Edge {s} → {t} has weight {w}; as lengths, weights must be positive integers (at most {})",
+                    u16::MAX
+                )));
+            }
+            w as u32
+        } else {
+            1
+        };
+        if s != t {
+            edges.push((s, t, length));
+        }
+    }
+    let graph = if weighted {
+        MagnitudeGraph::weighted(n as usize, &edges)
+    } else {
+        MagnitudeGraph::new(n as usize, &edges.iter().map(|&(s, t, _)| (s, t)).collect::<Vec<_>>())
+    };
+    Ok((graph, edges.len()))
+}
+
 /// Magnitude homology, for [`magnitude`]: `ranks[l][k]` (`null` where an integral Smith form was too large) and, over
 /// the integers, `torsion` as `[k, l, orders]`.
 #[derive(Serialize)]
@@ -1227,24 +1260,21 @@ struct MagnitudeTable {
 }
 
 /// Magnitude homology of a digraph (`phlite_networks::magnitude`, Hepworth and Willerton): the ranks of `MH_{k,l}` for
-/// lengths up to `l_max`, over Z/2 or (`integral`) the integers, with its torsion. Edge lengths are 1. Returned as a
-/// barcode with no bars, a `summary` and a `magnitude` table.
+/// lengths up to `l_max`, over Z/2 or (`integral`) the integers, with its torsion. Edge lengths are 1, or
+/// (`weighted`) the weights, which must then be positive integers ([`magnitude_graph`]). Returned as a barcode with
+/// no bars, a `summary` and a `magnitude` table.
 #[wasm_bindgen]
-pub fn magnitude(n: u32, sources: &[u32], targets: &[u32], l_max: usize, integral: bool) -> Result<JsValue, JsError> {
-    use phlite_networks::magnitude::{magnitude_integral, magnitude_ranks, total_ranks, MagnitudeGraph, MagnitudeQuery};
-    if sources.len() != targets.len() {
-        return Err(err("sources and targets must have the same length"));
-    }
-    let mut edges = vec![];
-    for (&s, &t) in sources.iter().zip(targets) {
-        if s >= n || t >= n {
-            return Err(err(format!("Edge {s} → {t} has a node out of range")));
-        }
-        if s != t {
-            edges.push((s, t));
-        }
-    }
-    let graph = MagnitudeGraph::new(n as usize, &edges);
+pub fn magnitude(
+    n: u32,
+    sources: &[u32],
+    targets: &[u32],
+    weights: &[f64],
+    weighted: bool,
+    l_max: usize,
+    integral: bool,
+) -> Result<JsValue, JsError> {
+    use phlite_networks::magnitude::{magnitude_integral, magnitude_ranks, total_ranks, MagnitudeQuery};
+    let (graph, n_edges) = magnitude_graph(n, sources, targets, weights, weighted)?;
     let query = MagnitudeQuery { l_max, k_max: None, pairs: None };
     let parallel = rayon::current_num_threads() > 1;
     let table = if integral {
@@ -1283,8 +1313,8 @@ pub fn magnitude(n: u32, sources: &[u32], targets: &[u32], l_max: usize, integra
     Out {
         bars: vec![],
         summary: format!(
-            "Magnitude homology of {n} nodes and {} edges, lengths 0–{l_max}, over {}",
-            edges.len(),
+            "Magnitude homology of {n} nodes and {n_edges} edges{}, lengths 0–{l_max}, over {}",
+            if weighted { " (lengths: the weights)" } else { "" },
             if integral { "the integers" } else { "Z/2" }
         ),
         magnitude: table,

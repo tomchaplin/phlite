@@ -112,7 +112,8 @@ export const EXAMPLES: NetworkExample[] = [
     about:
       'A directed 4-cycle (weight 1), coned off from s (weight 2) and then from t (weight 3): in PPH the loop is born at 1 and filled by the first cone at 2, and the two cones make a sphere, an H₂ bar born at 3 (its representative is the eight triangles), filled at 4 by the edge s→t. The Dowker complexes only see the loop.',
     make: () => {
-      const at = [[0.2, 0.5], [0.5, 0.36], [0.8, 0.5], [0.5, 0.64], [0.5, 0.06], [0.5, 0.94]];
+      // a1 and a3 off the vertical, so the edge s → t down the middle passes between them rather than through them
+      const at = [[0.2, 0.5], [0.64, 0.34], [0.8, 0.5], [0.36, 0.66], [0.5, 0.06], [0.5, 0.94]];
       const nodes = at.map(([x, y], i) => ({ x, y, label: i < 4 ? `a${i}` : i === 4 ? 's' : 't' }));
       const edges = [
         ...[0, 1, 2, 3].map((i) => ({ s: i, t: (i + 1) % 4, w: 1 })),

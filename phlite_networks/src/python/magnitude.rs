@@ -16,10 +16,10 @@ use crate::mpss::mpss_backend;
 /// Magnitude homology of a digraph, as defined by Hepworth and Willerton: the ranks of `MH_{k,l}` over `Z/modulus`.
 ///
 /// The chain group `MC_{k,l}` is spanned by the tuples `(x_0, ..., x_k)` of nodes with `x_i ≠ x_{i+1}` and a
-/// directed path from each to the next, whose lengths (shortest-path distances, every edge of length 1: weights are
-/// ignored) add up to `l`; the differential deletes inner nodes that lie on a geodesic between their neighbours. The
-/// complex splits over the pairs `(s, t)` of first and last nodes, and each piece is reduced on its own, in parallel,
-/// with the collapsible pairs of cells found first (nearly all of them).
+/// directed path from each to the next, whose lengths (shortest-path distances: every edge of length 1, or, with
+/// `weighted`, of its weight) add up to `l`; the differential deletes inner nodes that lie on a geodesic between
+/// their neighbours. The complex splits over the pairs `(s, t)` of first and last nodes, and each piece is reduced on
+/// its own, in parallel, with the collapsible pairs of cells found first (nearly all of them).
 ///
 /// Call either as `magnitude(G, l_max=...)` with a networkx `DiGraph` (for an undirected graph `H`, pass
 /// `H.to_directed()`), or as `magnitude(n_vertices, edges, l_max=...)` with edges as `(source, target)` (or
@@ -30,6 +30,9 @@ use crate::mpss::mpss_backend;
 ///     edges: Only when the first argument is the number of nodes: the edges.
 ///     l_max: The largest length `l` to compute.
 ///     k_max: The largest degree `k` to compute (default: `l_max`). Chains up to degree `k_max + 1` are listed.
+///     weighted: Whether each edge has length its weight (its `weight` attribute in networkx, 1 if it has none),
+///         giving the shortest-path quasimetric, rather than 1. The weights must then be positive integers, so that
+///         lengths add up exactly.
 ///     pairs: Only these pairs `(s, t)` of nodes (default: every pair). Tuples are only extended while some target is
 ///         within reach, so a few pairs are much cheaper than all of them.
 ///     modulus: The characteristic of the coefficient field: 2 (the default), 3, 5, 7, 11, 13 or 251; or a list of
@@ -60,6 +63,7 @@ use crate::mpss::mpss_backend;
         l_max: builtins.int,
         *,
         k_max: typing.Optional[builtins.int] = None,
+        weighted: builtins.bool = False,
         pairs: typing.Optional[typing.Sequence[tuple[typing.Any, typing.Any]]] = None,
         modulus: builtins.int | typing.Sequence[builtins.int] = 2,
         by_pair: builtins.bool = False,
@@ -73,6 +77,7 @@ use crate::mpss::mpss_backend;
         l_max: builtins.int,
         *,
         k_max: typing.Optional[builtins.int] = None,
+        weighted: builtins.bool = False,
         pairs: typing.Optional[typing.Sequence[tuple[builtins.int, builtins.int]]] = None,
         modulus: builtins.int | typing.Sequence[builtins.int] = 2,
         by_pair: builtins.bool = False,
@@ -83,7 +88,7 @@ use crate::mpss::mpss_backend;
     module = "phlite.networks"
 )]
 #[pyfunction]
-#[pyo3(signature = (graph, edges = None, /, l_max = None, *, k_max = None, pairs = None, modulus = None, by_pair = false, integral = false))]
+#[pyo3(signature = (graph, edges = None, /, l_max = None, *, k_max = None, weighted = false, pairs = None, modulus = None, by_pair = false, integral = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnitude<'py>(
     py: Python<'py>,
@@ -91,6 +96,7 @@ fn magnitude<'py>(
     edges: Option<&Bound<'py, PyAny>>,
     l_max: Option<usize>,
     k_max: Option<usize>,
+    weighted: bool,
     pairs: Option<&Bound<'py, PyAny>>,
     modulus: Option<&Bound<'py, PyAny>>,
     by_pair: bool,
@@ -146,18 +152,18 @@ fn magnitude<'py>(
                 .collect()
         })
         .transpose()?;
-    let edges: Vec<(u32, u32)> = edges.into_iter().map(|(a, b, _)| (a, b)).collect();
+    let edges = lengths(&edges, weighted)?;
     let query = MagnitudeQuery { l_max, k_max, pairs };
     if integral {
         let results: Vec<PairGroups> = phlite_bindings::detach(py, || {
-            let graph = MagnitudeGraph::new(n_vertices as usize, &edges);
+            let graph = magnitude_graph(n_vertices, &edges, weighted);
             magnitude_integral(&graph, &query, true)
         });
         let k_cap = k_max.unwrap_or(l_max).min(l_max);
         return integral_result(py, &results, l_max, k_cap, by_pair, &labels);
     }
     let results: Vec<PairRanks> = phlite_bindings::detach(py, || {
-        let graph = MagnitudeGraph::new(n_vertices as usize, &edges);
+        let graph = magnitude_graph(n_vertices, &edges, weighted);
         magnitude_ranks(&graph, &query, &moduli, true)
     });
     let label = |v: u32| -> Bound<'py, PyAny> {
@@ -213,6 +219,8 @@ fn magnitude<'py>(
 ///     edges: Only when the first argument is the number of nodes: the edges, as `(source, target)` tuples.
 ///     l_max: The largest length to list tuples up to.
 ///     k_max: The largest degree (default: `l_max`).
+///     weighted: Whether each edge has length its weight (as in `magnitude`), which must then be a positive integer,
+///         rather than 1.
 ///     modulus: The characteristic of the coefficient field: 2 (the default), 3, 5, 7, 11, 13 or 251.
 ///     integral: Compute over the integers instead (`modulus` is then ignored).
 ///
@@ -236,6 +244,7 @@ fn magnitude<'py>(
         l_max: builtins.int,
         *,
         k_max: typing.Optional[builtins.int] = None,
+        weighted: builtins.bool = False,
         modulus: builtins.int = 2,
         integral: builtins.bool = False,
     ) -> core.SpectralSequence: ...
@@ -247,6 +256,7 @@ fn magnitude<'py>(
         l_max: builtins.int,
         *,
         k_max: typing.Optional[builtins.int] = None,
+        weighted: builtins.bool = False,
         modulus: builtins.int = 2,
         integral: builtins.bool = False,
     ) -> core.SpectralSequence: ...
@@ -255,13 +265,15 @@ fn magnitude<'py>(
     module = "phlite.networks"
 )]
 #[pyfunction]
-#[pyo3(signature = (graph, edges = None, /, l_max = None, *, k_max = None, modulus = 2, integral = false))]
+#[pyo3(signature = (graph, edges = None, /, l_max = None, *, k_max = None, weighted = false, modulus = 2, integral = false))]
+#[allow(clippy::too_many_arguments)]
 fn magnitude_path_spectral_sequence<'py>(
     py: Python<'py>,
     graph: &Bound<'py, PyAny>,
     edges: Option<&Bound<'py, PyAny>>,
     l_max: Option<usize>,
     k_max: Option<usize>,
+    weighted: bool,
     modulus: u64,
     integral: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -273,10 +285,10 @@ fn magnitude_path_spectral_sequence<'py>(
     let edges = read_edges(edges)?;
     let (n_vertices, edges, labels) =
         read_graph(graph, edges, "weight", "magnitude_path_spectral_sequence", u32::MAX >> 1)?;
-    let edges: Vec<(u32, u32)> = edges.into_iter().map(|(a, b, _)| (a, b)).collect();
+    let edges = lengths(&edges, weighted)?;
     let k_cap = k_max.unwrap_or(l_max).min(l_max);
     let (backend, tuples) = phlite_bindings::detach(py, || {
-        let graph = MagnitudeGraph::new(n_vertices as usize, &edges);
+        let graph = magnitude_graph(n_vertices, &edges, weighted);
         mpss_backend(&graph, l_max, k_max, (!integral).then_some(modulus))
     });
     let label_ids = match &labels {
@@ -361,7 +373,37 @@ fn integral_result<'py>(
     Ok(out.into_any())
 }
 
-/// Edges given as pairs or weighted triples (weights are ignored).
+/// Each edge with its length: 1, or (`weighted`) its weight, which must be a positive integer (sums of lengths must be
+/// exact).
+fn lengths(edges: &[(u32, u32, f64)], weighted: bool) -> PyResult<Vec<(u32, u32, u32)>> {
+    const MAX_LENGTH: f64 = (1u32 << 24) as f64;
+    edges
+        .iter()
+        .map(|&(a, b, w)| {
+            if !weighted {
+                return Ok((a, b, 1));
+            }
+            if !((1.0..=MAX_LENGTH).contains(&w) && w.fract() == 0.0) {
+                return Err(PyValueError::new_err(format!(
+                    "Edge ({a}, {b}) has weight {w}; with weighted=True, weights are lengths and must be positive \
+                     integers (at most {MAX_LENGTH})"
+                )));
+            }
+            Ok((a, b, w as u32))
+        })
+        .collect()
+}
+
+/// The digraph with these edge lengths: unit lengths by breadth-first search, others by Dijkstra's algorithm.
+fn magnitude_graph(n_vertices: u32, edges: &[(u32, u32, u32)], weighted: bool) -> MagnitudeGraph {
+    if weighted {
+        MagnitudeGraph::weighted(n_vertices as usize, edges)
+    } else {
+        MagnitudeGraph::new(n_vertices as usize, &edges.iter().map(|&(a, b, _)| (a, b)).collect::<Vec<_>>())
+    }
+}
+
+/// Edges given as pairs or weighted triples.
 fn read_edges(edges: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<(u32, u32, f64)>>> {
     edges
         .map(|edges| -> PyResult<Vec<(u32, u32, f64)>> {

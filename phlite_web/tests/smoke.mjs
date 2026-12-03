@@ -99,6 +99,24 @@ check('video_zigzag: a blob drifting across keeps one component', () => {
   }
 });
 
+check('magnitude: edge lengths from integer weights change the geodesics', () => {
+  // 0 -> 1 -> 2 with a shortcut 0 -> 2 of weight 2: with unit lengths (0, 1, 2) is a cycle in MH_{2,2}; with the
+  // weights as lengths, 1 is on a geodesic from 0 to 2 and (0, 1, 2) bounds (0, 2)
+  const [s, t, w] = [Uint32Array.from([0, 1, 0]), Uint32Array.from([1, 2, 2]), Float64Array.from([1, 1, 2])];
+  assert.equal(m.magnitude(3, s, t, w, false, 2, false).magnitude.ranks[2][2], 1);
+  const weighted = m.magnitude(3, s, t, w, true, 2, false).magnitude.ranks;
+  assert.deepEqual([weighted[2][1], weighted[2][2]], [0, 0]);
+  assert.equal(m.magnitude(3, s, t, w, true, 2, true).magnitude.ranks[2][2], 0);
+  assert.throws(() => m.magnitude(3, s, t, Float64Array.from([1, 1, 1.5]), true, 2, false), /positive integers/);
+  assert.throws(() => m.magnitude(3, s, t, Float64Array.from([1, 0, 2]), true, 2, false), /positive integers/);
+  // Weights are ignored unless asked for
+  assert.deepEqual(m.magnitude(3, s, t, Float64Array.from([1, 1, 1.5]), false, 2, false).magnitude.ranks,
+    m.magnitude(3, s, t, Float64Array.from([1, 1, 1]), false, 2, false).magnitude.ranks);
+  const ss = m.mpss(3, s, t, w, true, 2, 2, 4, 100);
+  assert.match(ss.summary, /lengths: the weights/);
+  assert.equal(ss.mpss.pages[0].table[2][2]?.rank ?? 0, 0);
+});
+
 if (failures) {
   console.log(`${failures} failed`);
   process.exit(1);

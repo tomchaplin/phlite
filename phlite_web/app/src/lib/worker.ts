@@ -77,10 +77,10 @@ self.onmessage = async (event: MessageEvent<Message>) => {
         );
         break;
       case 'mpss':
-        barcode = phlite.mpss(job.n, job.sources, job.targets, job.lMax, job.modulus, job.rMax, 4000);
+        barcode = phlite.mpss(job.n, job.sources, job.targets, job.weights, job.weighted, job.lMax, job.modulus, job.rMax, 4000);
         break;
       case 'magnitude':
-        barcode = phlite.magnitude(job.n, job.sources, job.targets, job.lMax, job.integral);
+        barcode = phlite.magnitude(job.n, job.sources, job.targets, job.weights, job.weighted, job.lMax, job.integral);
         break;
       case 'grpph':
         barcode = phlite.grpph(job.n, job.sources, job.targets, job.weights, job.grounded, job.options);
