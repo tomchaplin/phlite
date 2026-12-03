@@ -262,13 +262,22 @@ pub struct LocalSpectral<S> {
     n_degrees: usize,
     truncated_at: Option<usize>,
     ring: Ring,
+    /// Whether entries and differentials are computed from each window shrunk by [`IntegralFiltered::eliminated`]
+    eliminate: bool,
 }
 
 impl<S: StepFiltered<CoefficientField = Integer> + Send + Sync> LocalSpectral<S> {
     /// In degrees `0..n_degrees`; if `complex` is a filtration truncated after step `truncated_at`, entries needing later
     /// steps are `None`.
     pub fn new(complex: S, n_degrees: usize, truncated_at: Option<usize>) -> Self {
-        Self { complex, n_degrees, truncated_at, ring: Ring::Integers }
+        Self { complex, n_degrees, truncated_at, ring: Ring::Integers, eliminate: true }
+    }
+
+    /// Compute entries and differentials from each whole window, without first eliminating unit pairs of cells at the
+    /// same step (which leaves every `E^r`, `r >= 1`, as it is, and usually removes most cells; for testing).
+    pub fn without_elimination(mut self) -> Self {
+        self.eliminate = false;
+        self
     }
 
     /// Compute over `ring` instead of the integers (over `Z/p`, for generators over a field).
@@ -346,6 +355,9 @@ where
         let Some((window, ..)) = self.entry_window(r, p, k) else {
             return Ok(None);
         };
+        // A window is a filtered complex of its own; eliminating unit pairs within a step is a filtered chain homotopy
+        // equivalence, so its pages from E^1 on (all that is asked here) are unchanged
+        let window = if self.eliminate { window.eliminated() } else { window };
         integral::page_entry_in(&window, self.ring, r, p, k).map(Some)
     }
 
@@ -412,7 +424,19 @@ where
         if k == 0 || p < r {
             return Ok(Some(Group::default()));
         }
-        let (window, ..) = self.window(k - 1..=k, p - r..=p);
+        // Zero unless both ends are non-zero: entries are cheap (their windows shrink to almost nothing), the image's
+        // lattice computation isn't, and most entries of most pages are zero
+        let is_zero = |e: Option<Group>| e.is_some_and(|g| g.is_zero());
+        if is_zero(self.entry(r, p, k)?) || is_zero(self.entry(r, p - r, k - 1)?) {
+            return Ok(Some(Group::default()));
+        }
+        // The image Z^r_p / (Z^{r+1}_p + Z^{r-1}_{p-1}) involves only chains of degree k and their boundaries, so
+        // cells of degrees k - 2 and k + 1 change nothing, except to let elimination remove far more pairs
+        let window = if self.eliminate {
+            self.window(k.saturating_sub(2)..=(k + 1).min(self.n_degrees), p - r..=p).0.eliminated()
+        } else {
+            self.window(k - 1..=k, p - r..=p).0
+        };
         integral::differential_image_in(&window, self.ring, r, p, k).map(Some)
     }
 

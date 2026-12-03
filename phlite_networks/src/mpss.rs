@@ -341,6 +341,36 @@ pub fn largest_finite_distance(graph: &MagnitudeGraph) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eliminating unit pairs in each window (the default) gives the same entries and differentials as the whole
+    /// windows, over Z and Z/p, with unit and weighted lengths.
+    #[test]
+    fn elimination_keeps_every_page() {
+        let cycle = |n: u32| (0..n).map(|i| (i, (i + 1) % n, 1)).collect::<Vec<_>>();
+        let mut sphere = cycle(4);
+        sphere.extend((0..4).flat_map(|i| [(4, i, 1), (5, i, 1)]));
+        let graphs: Vec<(usize, Vec<(u32, u32, u32)>, usize)> = vec![
+            (6, sphere, 6),
+            (4, cycle(4), 8),
+            (5, vec![(0, 1, 1), (1, 0, 1), (1, 2, 1), (2, 3, 1), (3, 1, 1), (2, 4, 1), (4, 0, 1), (0, 2, 1)], 5),
+            (4, vec![(0, 1, 2), (1, 2, 1), (2, 3, 3), (3, 0, 1), (0, 2, 2), (2, 0, 1)], 7),
+        ];
+        for (n, edges, l_max) in graphs {
+            let graph = MagnitudeGraph::weighted(n, &edges);
+            for ring in [Ring::Integers, Ring::Mod(2)] {
+                let fast = LocalSpectral::new(integral_complex(&graph, l_max, l_max), l_max + 1, Some(l_max)).over(ring);
+                let whole = fast.clone().without_elimination();
+                for r in 1..=l_max + 1 {
+                    for l in 0..=l_max {
+                        for k in 0..=l.min(l_max) {
+                            assert_eq!(fast.entry(r, l, k), whole.entry(r, l, k), "{edges:?} E^{r} ({k}, {l})");
+                            assert_eq!(fast.differential(r, l, k), whole.differential(r, l, k), "{edges:?} d^{r} ({k}, {l})");
+                        }
+                    }
+                }
+            }
+        }
+    }
     use crate::magnitude::{magnitude_ranks, total_ranks, MagnitudeQuery};
 
     fn graphs() -> Vec<(usize, Vec<(u32, u32)>)> {
