@@ -17,6 +17,7 @@
     reversed = false,
     describe = (cell: number[]) => cell.join(','),
     name = 'barcode',
+    badge = 'Barcode · 𝔽2',
   }: {
     result: RunResult | null;
     error: string | null;
@@ -28,6 +29,8 @@
     /** A cell of dimension `dim`, in words. */
     describe?: (cell: number[], dim: number) => string;
     name?: string;
+    /** What the result is, in a few words (shown before its summary). */
+    badge?: string;
   } = $props();
 
   let hidden = $state(new Set<number>());
@@ -64,7 +67,7 @@
       <span class="error">{error}</span>
     {:else if result}
       {@const [what, ...how] = result.barcode.summary.split('; ')}
-      <span class="what">{what}{#if how.length}<span class="how">{how.join('; ')}</span>{/if}</span>
+      <span class="what"><span class="badge">{badge}</span>{what}{#if how.length}<span class="how">{how.join('; ')}</span>{/if}</span>
       <span class="time">{duration(result.ms)}</span>
     {:else}
       <span class="muted">No barcode yet.</span>

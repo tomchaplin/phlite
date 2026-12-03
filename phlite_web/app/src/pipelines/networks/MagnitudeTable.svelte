@@ -30,7 +30,7 @@
     {:else if error}
       <span class="error">{error}</span>
     {:else if result}
-      <span>{result.barcode.summary}</span>
+      <span><span class="badge">{table?.integral ? 'Table of groups · ℤ' : 'Table of ranks · 𝔽2'}</span>{result.barcode.summary}</span>
       <span class="time">{duration(result.ms)}</span>
     {:else}
       <span class="muted">Nothing computed yet.</span>
@@ -57,8 +57,9 @@
     </div>
     <p class="note">
       The rank of magnitude homology MH<sub>k,l</sub> (Hepworth and Willerton) in degree k (across) and length l (down),
-      {table.integral ? 'over the integers, with its torsion' : 'over ℤ/2'}; the last column is the coefficient of qˡ in
-      the graph's magnitude. Every edge has length 1. As <code>phlite.networks.magnitude</code>.
+      {table.integral ? 'over the integers, with its torsion' : 'over 𝔽2'}; the last column is the coefficient of qˡ in
+      the graph's magnitude. Lengths are as Edge lengths says (every edge 1, or its weight). As
+      <code>phlite.networks.magnitude</code>.
     </p>
   {/if}
 </div>

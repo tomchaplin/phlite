@@ -75,6 +75,12 @@ code, pre, textarea.code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas
 .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .chips button { font-size: 0.85rem; padding: 0.2rem 0.6rem; border-radius: 999px; }
 .chips button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--panel)); }
+/* An example's kind (what it was made for), and examples made for another kind of computation */
+.chips button small { margin-left: 0.35rem; font-size: 0.72rem; color: var(--muted); }
+.chips button.other { opacity: 0.7; }
+/* What a result is, before its summary */
+.badge { display: inline-block; align-self: flex-start; width: fit-content; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.5rem; margin-right: 0.45rem; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel)); color: var(--fg); white-space: nowrap; }
 
 /* A pipeline: the data (with its view) on the left, how to compute and the results on the right */
 .layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
@@ -95,3 +101,8 @@ code, pre, textarea.code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas
 details.upload { margin: 0.3rem 0; }
 details.upload > summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; }
 details.upload[open] > summary { margin-bottom: 0.3rem; }
+
+/* What the data's numbers mean (WeightsPill), above a view */
+.pill-row { display: flex; justify-content: flex-end; margin-bottom: 0.4rem; }
+/* A choice the computation fixes: shown, not offered */
+.fixed { font-size: 0.85rem; padding: 0.2rem 0.6rem; border: 1px dashed var(--line); border-radius: 6px; background: var(--panel2); }

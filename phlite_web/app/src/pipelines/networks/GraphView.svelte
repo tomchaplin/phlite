@@ -14,6 +14,7 @@
     selectedEdge = $bindable(null),
     undirected = false,
     inactive = null,
+    weightsUsed = true,
     onstart,
     onedit,
   }: {
@@ -25,10 +26,13 @@
     tool?: Tool | null;
     newWeight?: number;
     selectedEdge?: number | null;
-    /** Whether the complex treats the edges as undirected (new edges are then drawn once per pair, without arrows). */
+    /** Whether the complex treats the edges as undirected: every edge, and every new edge, is then drawn once per pair,
+     * without arrows (an edge given both ways labelled with both weights if they differ). */
     undirected?: boolean;
     /** Edges (by index) not in play (outside a zigzag's snapshot): drawn faint. */
     inactive?: Set<number> | null;
+    /** Whether the computation uses the edge weights (if not, their labels are drawn faint). */
+    weightsUsed?: boolean;
     /** A gesture that may edit the digraph has begun. */
     onstart?: () => void;
     onedit?: (g: Digraph) => void;
@@ -41,6 +45,25 @@
   const Y = (y: number) => y * height;
 
   const has = $derived(new Set(g.edges.map((e) => `${e.s},${e.t}`)));
+  /** Undirected: the index of the edge drawn for each pair (the first given), and the pair's weights. */
+  const pairs = $derived.by(() => {
+    const first = new Map<string, number>();
+    const weights = new Map<string, number[]>();
+    g.edges.forEach((e, i) => {
+      const key = e.s < e.t ? `${e.s},${e.t}` : `${e.t},${e.s}`;
+      if (!first.has(key)) first.set(key, i);
+      weights.set(key, [...(weights.get(key) ?? []), e.w]);
+    });
+    return { first, weights };
+  });
+  const pairKey = (s: number, t: number) => (s < t ? `${s},${t}` : `${t},${s}`);
+  /** An edge's label: its weight, or, drawn undirected, its pair's weights. */
+  function weightLabel(i: number) {
+    const e = g.edges[i];
+    if (!undirected) return String(e.w);
+    const ws = [...new Set(pairs.weights.get(pairKey(e.s, e.t)) ?? [e.w])];
+    return ws.join(' / ');
+  }
   /** An edge from a to b as a path: curved if the reverse edge is drawn too, stopping short of the target node. */
   function path(a: number, b: number, curved: boolean) {
     const [x1, y1, x2, y2] = [X(g.nodes[a].x), Y(g.nodes[a].y), X(g.nodes[b].x), Y(g.nodes[b].y)];
@@ -175,14 +198,16 @@
     {/each}
 
     {#each g.edges as e, i}
-      {@const p = path(e.s, e.t, has.has(`${e.t},${e.s}`))}
+      {#if !undirected || pairs.first.get(pairKey(e.s, e.t)) === i}
+      {@const p = path(e.s, e.t, !undirected && has.has(`${e.t},${e.s}`))}
       <g role="presentation" class:off={inactive?.has(i)} onpointerdown={(ev) => tool && tool !== 'node' && tool !== 'edge' && ev.stopPropagation()} onclick={(ev) => clickEdge(i, ev)}>
         <path d={p.d} class="hit" />
-        <path d={p.d} class="edge" class:sel={selectedEdge === i} marker-end="url(#arrow-{selectedEdge === i ? 'sel' : 'grey'})" />
+        <path d={p.d} class="edge" class:sel={selectedEdge === i} marker-end={undirected ? undefined : `url(#arrow-${selectedEdge === i ? 'sel' : 'grey'})`} />
         {#if g.edges.length <= 80}
-          <text x={p.mx} y={p.my} class="w">{e.w}</text>
+          <text x={p.mx} y={p.my} class="w" class:unused={!weightsUsed}>{weightLabel(i)}</text>
         {/if}
       </g>
+      {/if}
     {/each}
 
     {#each repEdges as [a, b]}
@@ -223,5 +248,6 @@
   .node { fill: var(--panel); stroke: var(--fg); stroke-width: 1.5; }
   .node.rep { stroke-width: 2.5; }
   .label { font-size: 9px; text-anchor: middle; fill: var(--fg); pointer-events: none; }
+  .w.unused { opacity: 0.35; }
   .w { font-size: 10px; fill: var(--muted); text-anchor: middle; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; pointer-events: none; }
 </style>

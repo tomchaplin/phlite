@@ -84,7 +84,7 @@
     {:else if error}
       <span class="error">{error}</span>
     {:else if result}
-      <span>{result.barcode.summary}</span>
+      <span><span class="badge">Spectral sequence · {mpss?.modulus ? `𝔽${mpss.modulus}` : 'ℤ'}</span>{result.barcode.summary}</span>
       <span class="time">{duration(result.ms)}</span>
     {:else}
       <span class="muted">Nothing computed yet.</span>
@@ -172,7 +172,7 @@
       {/if}
     </div>
     <p class="note">
-      The magnitude-path spectral sequence (Asao; Hepworth and Roff) of the digraph, every edge of length 1: E¹ is magnitude
+      The magnitude-path spectral sequence (Asao; Hepworth and Roff) of the digraph, with the lengths Edge lengths gives: E¹ is magnitude
       homology, E² bigraded path homology (its diagonal k = l is path homology), and the pages converge to reachability
       homology. Entries with l + r &gt; {mpss.l_max + 1} need longer tuples and show as ?. As
       <code>phlite.networks.magnitude_path_spectral_sequence</code>.

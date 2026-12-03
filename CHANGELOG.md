@@ -3,6 +3,29 @@
 Every crate and Python package shares one version. Versions follow [Semantic Versioning](https://semver.org): before
 1.0, a minor version may change public APIs.
 
+## Unreleased
+
+### Magnitude homology and the MPSS
+
+- **Edge lengths**: `MagnitudeGraph::weighted` takes positive integer edge lengths (the shortest-path quasimetric, by
+  Dijkstra's algorithm); in Python, `weighted=True` on `magnitude` and `magnitude_path_spectral_sequence`.
+- **Integral spectral sequences, much faster**: `LocalSpectral` shrinks each window by eliminating unit pairs of
+  cells at the same step before its lattice computations (every `E^r`, `r >= 1`, is unchanged), and skips
+  differentials whose source or target is zero. The MPSS of a directed 4-cycle over Z to length 14: E¹ in 0.29 s, was
+  198 s.
+- **Growing the MPSS**: `phlite_networks::mpss::Mpss` keeps the tuples, the complex and every entry computed, so a
+  longer length lists only the new tuples, and a shorter one is free. In Python, `SpectralSequence.extend(l_max)`.
+
+### Playground
+
+- Networks: what the edge weights mean in each computation (entry times, lengths, times active, or not used) in a
+  pill over the graph; a Filtration row in every mode (chosen, fixed, or none); the slider only when there is a
+  filtration. Persistence, Zigzag or Invariants as the first choice; examples tagged with what they were made for,
+  with new ones (the sphere without s → t for the MPSS, Kaneta and Yoshinaga's RP² graph with torsion). Magnitude
+  homology and the MPSS can use integer weights as lengths. The MPSS's length has no upper limit: a slider and a
+  number, reusing the work done; long steps ask first. Clique complexes are drawn without arrows.
+- Every result says what it is (a barcode, a table of groups, a spectral sequence) and over what.
+
 ## 0.3.0
 
 Persistence beyond a single filtration (maps, zigzags, the integers, spectral sequences), magnitude homology, more

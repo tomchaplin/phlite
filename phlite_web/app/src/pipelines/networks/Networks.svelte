@@ -11,6 +11,7 @@
   import EditBar from '../../components/EditBar.svelte';
   import Segmented from '../../components/Segmented.svelte';
   import More from '../../components/More.svelte';
+  import WeightsPill from '../../components/WeightsPill.svelte';
   import { JOINS } from '../../lib/joins';
   import { History } from '../../lib/history.svelte';
   import GraphView, { type Tool } from './GraphView.svelte';
@@ -19,7 +20,7 @@
   import { barDomain } from '../../lib/scale';
   import { randomSeed } from '../../lib/random';
   import type { Bar, GraphKind, Job, NetworkKind } from '../../lib/types';
-  import { EXAMPLES, randomDigraph, parseEdges, layout, type Digraph } from './data';
+  import { EXAMPLES, exampleKind, randomDigraph, parseEdges, layout, type Digraph } from './data';
 
   let source = $state<Source>('examples');
   let exampleId = $state(EXAMPLES[0].id);
@@ -90,13 +91,13 @@
       id: 'zz-clique',
       name: 'Zigzag: clique complexes over time',
       about:
-        "A temporal network: each edge's weight is when it is active. Each snapshot is the edges active in a window of time (and the nodes they touch), as its clique complex, joined to the next snapshot by their union or intersection: a bar is a component or loop followed from window to window. Computed by FastZigzag (Dey and Hou), as phlite.networks.network_zigzag.",
+        "A temporal network, with edge directions ignored: each edge's weight is when it is active. Each snapshot is the edges active in a window of time (and the nodes they touch), made undirected, as its clique complex: a simplex for every set of nodes joined pairwise (either way round). Each is joined to the next snapshot by their union or intersection: a bar is a component or loop followed from window to window. Computed by FastZigzag (Dey and Hou), as phlite.networks.network_zigzag.",
     },
     {
       id: 'zz-flag',
       name: 'Zigzag: directed flag complexes over time',
       about:
-        "As the clique zigzag, each snapshot as its directed flag complex (a simplex for each directed clique), so a cyclic triangle a→b→c→a is a loop rather than filled in. phlite.networks.network_zigzag(complex='directed_flag').",
+        "As the clique zigzag, but using the directions: a simplex (x₀, …, xₖ) for each directed clique, every earlier node with an edge to every later one. So a transitive triangle a→b, b→c, a→c is filled, but a cyclic triangle a→b→c→a stays a loop (no order of it has every edge pointing forwards), and a pair of opposite edges a⇄b is a small loop too. phlite.networks.network_zigzag(complex='directed_flag').",
     },
   ];
   let complex = $state<Complex>('grpph');
@@ -108,6 +109,12 @@
   type Kind = 'persistence' | 'zigzag' | 'magnitude';
   const kindOf = (c: Complex): Kind =>
     c === 'zz-clique' || c === 'zz-flag' ? 'zigzag' : c === 'magnitude' || c === 'mpss' ? 'magnitude' : 'persistence';
+  const KIND_NAMES: Record<Kind, 'Persistence' | 'Zigzag' | 'Invariants'> = { persistence: 'Persistence', zigzag: 'Zigzag', magnitude: 'Invariants' };
+  /** The examples made for the kind of computation chosen first (in their order), then the others. */
+  const sortedExamples = $derived.by(() => {
+    const kind = KIND_NAMES[kindOf(complex)];
+    return [...EXAMPLES.filter((ex) => exampleKind(ex) === kind), ...EXAMPLES.filter((ex) => exampleKind(ex) !== kind)];
+  });
   /** The last complex chosen of each kind, to go back to. */
   const lastOf: Record<Kind, Complex> = $state({ persistence: 'grpph', zigzag: 'zz-clique', magnitude: 'magnitude' });
   /** A zigzag over time: snapshots of the edges active in windows of `zzWidth`, starting every `zzStep`. */
@@ -169,9 +176,55 @@
   const weightedLengths = $derived(useWeights && integerWeights);
   /** The longest length offered: as many steps as with unit lengths, each of the shortest edge's length. */
   const lScale = $derived(weightedLengths ? Math.min(...g.edges.map((e) => e.w)) : 1);
-  const lMaxTop = $derived((complex === 'mpss' ? 8 : 10) * lScale);
+  /** The slider's range: for magnitude homology, a fixed number of steps; for the MPSS (whose length has no upper
+   * limit, and whose session keeps its work), always a few steps beyond the length. */
+  const lMaxTop = $derived(complex === 'mpss' ? Math.max(10 * lScale, lMax + 5 * lScale) : 10 * lScale);
   $effect(() => {
-    if (lMax > lMaxTop) lMax = lMaxTop;
+    if (complex !== 'mpss' && lMax > lMaxTop) lMax = lMaxTop;
+  });
+  /** Whether the computation has a filtration of the digraph to scrub through (magnitude homology has none, and the
+   * MPSS's filtration is by the length of tuples, not of the digraph). */
+  const filtered = $derived(complex !== 'magnitude' && complex !== 'mpss');
+  /** What the edge weights mean in the computation chosen: a short label, the editor's name for a weight, and why. */
+  const weightMeaning = $derived.by((): { label: string; field: string; about: string } => {
+    if (zigzag)
+      return {
+        label: complex === 'zz-clique' ? 'Weights: times active · undirected' : 'Weights: times active',
+        field: 'Active at',
+        about:
+          "Each edge's weight is the time it is active: a snapshot holds the edges active in its window of time." +
+          (complex === 'zz-clique' ? ' Directions are ignored: a→b and b→a are the same edge.' : ''),
+      };
+    if (!filtered) {
+      if (weightedLengths)
+        return { label: 'Weights: lengths', field: 'Length', about: 'Each edge has length its weight, so distances are the lengths of shortest directed paths.' };
+      return {
+        label: 'Weights: not used',
+        field: 'Weight (not used)',
+        about: integerWeights
+          ? 'Every edge has length 1, so distances count edges. Set Edge lengths to Weights to use the weights as lengths.'
+          : 'Every edge has length 1, so distances count edges. Weights can only be used as lengths when they are all whole numbers (so lengths add up exactly).',
+      };
+    }
+    if (shortestPath)
+      return {
+        label: 'Weights: lengths',
+        field: 'Length',
+        about:
+          complex === 'grpph' || complex === 'grounded-flag'
+            ? "Each edge's weight is its length, and each pair of nodes enters at the length of the shortest directed path between them; the graph's own edges are there from the start (the grounding)."
+            : "Each edge's weight is its length, and each pair of nodes enters at the length of the shortest directed path between them.",
+      };
+    return { label: 'Weights: entry times', field: 'Enters at', about: 'Each edge enters the filtration at its weight, and a cell once all its edges have.' };
+  });
+  /** The filtration, as the Filtration row shows it when the complex fixes it (null: chosen with the select). */
+  const fixedFiltration = $derived.by((): { label: string; about: string } | null => {
+    if (complex === 'magnitude') return { label: 'None: graded by length', about: 'Magnitude homology is of the whole digraph at once, graded by the length of tuples, not filtered.' };
+    if (complex === 'mpss') return { label: 'Tuple length (built in)', about: "The reachability complex filtered by the length of each tuple: a filtration of its own, not by the edge weights." };
+    if (zigzag) return { label: 'None: snapshots over time', about: 'A zigzag of snapshots, each the edges active in a window of time, rather than one filtration.' };
+    if (complex === 'grpph') return { label: 'By shortest path (fixed)', about: "GrPPH is defined on the shortest-path filtration, grounded at the graph's own edges." };
+    if (complex === 'grounded-flag') return { label: 'By shortest path (fixed)', about: "The grounded flag complex is defined on the shortest-path filtration, grounded at the graph's own edges." };
+    return null;
   });
   const pathHomology = $derived(complex === 'grpph' || complex === 'pph');
   const shortestPath = $derived(complex === 'grpph' || complex === 'grounded-flag' || (choosesFiltration && pathFiltration));
@@ -183,6 +236,46 @@
   const defaults = $derived(viaGrpph ? GRPPH : defaultsOf(complex, pathFiltration));
   let options = $state(defaultsFor(GRPPH));
   const runner = new Runner();
+  // ---- The MPSS's length: a slider, and a number typed (computed once typing stops) ----
+  /** The length typed, before it is committed. */
+  let lMaxTyped = $state(4);
+  let typing: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    lMaxTyped = lMax;
+  });
+  /** Tuples counted by the last MPSS computed: of each length up to one past its own. */
+  const tupleCounts = $derived(runner.result?.barcode.mpss?.tuple_counts ?? null);
+  /** Above this many new tuples, raising the length asks first. */
+  const ASK_ABOVE = 50_000;
+  /** How many tuples the lengths up to `to` add to those up to the last length computed, estimated from the counts
+   * (cumulative totals grow about geometrically). */
+  function newTuples(to: number): number | null {
+    const counts = tupleCounts;
+    const from = runner.result?.barcode.mpss?.l_max;
+    if (!counts || from === undefined || to <= from) return null;
+    const total = (l: number) => counts.slice(0, l + 1).reduce((a: number, b: number) => a + b, 0);
+    const [now, next] = [total(from), total(from + 1)];
+    if (to === from + 1) return next - now;
+    const growth = now > 0 ? Math.max(next / now, 1) : 2;
+    return Math.round(next * growth ** (to - from - 1) - now);
+  }
+  function setLength(l: number) {
+    if (!Number.isInteger(l) || l < 1) {
+      lMaxTyped = lMax;
+      return;
+    }
+    const added = newTuples(l);
+    if (added !== null && added > ASK_ABOVE && !confirm(`Length ${l} adds about ${added.toLocaleString()} tuples to the ${(runner.result?.barcode.mpss?.n_tuples ?? 0).toLocaleString()} so far, and may take a long time. Go ahead?`)) {
+      lMaxTyped = lMax;
+      return;
+    }
+    lMax = l;
+  }
+  function typeLength(value: number) {
+    lMaxTyped = value;
+    clearTimeout(typing);
+    typing = setTimeout(() => setLength(value), 400);
+  }
   function setComplex(c: Complex) {
     complex = c;
     lastOf[kindOf(c)] = c;
@@ -214,6 +307,7 @@
       pathFiltration = ex.show.shortestPath;
       maxDim = ex.show.maxDim;
       if (ex.show.lMax !== undefined) lMax = ex.show.lMax;
+      if (ex.show.integral !== undefined) integral = ex.show.integral;
     }
   }
 
@@ -340,6 +434,7 @@
 <div class="layout">
   <div>
     <div class="panel">
+      <div class="pill-row"><WeightsPill label={weightMeaning.label}>{weightMeaning.about}</WeightsPill></div>
       <GraphView
         {g}
         t={runner.t}
@@ -349,6 +444,7 @@
         {newWeight}
         undirected={undirected || complex === 'zz-clique'}
         {inactive}
+        weightsUsed={filtered || weightedLengths}
         bind:selectedEdge
         onstart={() => history.begin(g)}
         onedit={(next) => {
@@ -356,9 +452,11 @@
           g = next;
         }}
       />
-      <div style="margin-top: 0.6rem">
-        <FiltrationSlider bind:t={runner.t} {domain} label={zigzag ? 'Snapshot' : shortestPath ? 'Path length' : 'Weight'} />
-      </div>
+      {#if filtered}
+        <div style="margin-top: 0.6rem">
+          <FiltrationSlider bind:t={runner.t} {domain} label={zigzag ? 'Snapshot' : shortestPath ? 't = path length' : 't = edge weight'} />
+        </div>
+      {/if}
       <div class="legend" style="margin-top: 0.4rem">
         <span>{g.nodes.length} nodes, {g.edges.length} edges</span>
         {#if zigzag && inactive}{@const k = Math.min(zzCount - 1, Math.max(0, Math.floor(runner.t ?? 0)))}<span>snapshot {k + 1} of {zzCount}: edges active in [{+(zzStart + k * zzStep).toFixed(3)}, {+(zzStart + k * zzStep + zzWidth).toFixed(3)}) drawn solid</span>{/if}
@@ -375,11 +473,11 @@
         ondelete={deleteSelected}
       >
         {#if tool === 'edge' || tool === 'node'}
-          <label class="field"><span>New edge weight</span><input type="number" min="0" step="0.5" bind:value={newWeight} /></label>
+          <label class="field"><span>New edge: {weightMeaning.field.toLowerCase()}</span><input type="number" min="0" step="0.5" bind:value={newWeight} /></label>
         {/if}
         {#if selectedEdge !== null && g.edges[selectedEdge]}
           {@const e = g.edges[selectedEdge]}
-          <label class="field"><span>Edge {g.nodes[e.s].label}→{g.nodes[e.t].label}</span>
+          <label class="field"><span>Edge {g.nodes[e.s].label}→{g.nodes[e.t].label}: {weightMeaning.field.toLowerCase()}</span>
             <input type="number" min="0" step="0.5" value={e.w} onchange={(ev) => setWeight(+ev.currentTarget.value)} /></label>
           <button onclick={deleteSelected}>Delete edge</button>
         {/if}
@@ -395,8 +493,9 @@
       <SourceTabs bind:source drawLabel="New" />
       {#if source === 'examples'}
         <div class="chips">
-          {#each EXAMPLES as ex}
-            <button class:on={exampleId === ex.id} onclick={() => useExample(ex.id)}>{ex.name}</button>
+          {#each sortedExamples as ex}
+            <button class:on={exampleId === ex.id} class:other={exampleKind(ex) !== KIND_NAMES[kindOf(complex)]} onclick={() => useExample(ex.id)}
+              title="Made for {exampleKind(ex).toLowerCase()}">{ex.name}<small>{exampleKind(ex)}</small></button>
           {/each}
         </div>
         <p class="note">{EXAMPLES.find((e) => e.id === exampleId)?.about}</p>
@@ -442,7 +541,7 @@ c,a,2</pre>
       {:else if complex === 'magnitude'}
         <MagnitudeTable result={runner.result} error={runner.error} running={runner.running} />
       {:else}
-        <Results result={runner.result} error={runner.error} running={runner.running} {domain} bind:selected={runner.selected} bind:t={runner.t} {describe} name={complex} />
+        <Results result={runner.result} error={runner.error} running={runner.running} {domain} bind:selected={runner.selected} bind:t={runner.t} {describe} name={complex} badge={zigzag ? 'Zigzag barcode · 𝔽2' : 'Barcode · 𝔽2'} />
       {/if}
     </div>
 
@@ -453,9 +552,9 @@ c,a,2</pre>
           label="What to compute"
           value={kindOf(complex)}
           options={[
-            { id: 'persistence', label: 'Persistence', title: 'Persistent homology of the weighted digraph' },
-            { id: 'zigzag', label: 'Zigzag over time', title: 'Edge weights as times: snapshots in sliding windows of time' },
-            { id: 'magnitude', label: 'Magnitude', title: 'Magnitude homology and the magnitude-path spectral sequence' },
+            { id: 'persistence', label: 'Persistence', title: 'A filtration of the weighted digraph, and its barcode' },
+            { id: 'zigzag', label: 'Zigzag over time', title: 'Edge weights as times: snapshots in sliding windows of time, and their zigzag barcode' },
+            { id: 'magnitude', label: 'Invariants', title: 'Of the one digraph, with no filtration of it: magnitude homology and the magnitude-path spectral sequence' },
           ]}
           onchange={(k) => setComplex(lastOf[k])}
         />
@@ -480,14 +579,14 @@ c,a,2</pre>
             label="Complex"
             value={complex}
             options={[
-              { id: 'zz-clique', label: 'Clique' },
-              { id: 'zz-flag', label: 'Directed flag' },
+              { id: 'zz-clique', label: 'Clique (directions ignored)', title: 'The clique complex of the snapshot with its edges undirected' },
+              { id: 'zz-flag', label: 'Directed cliques', title: 'The directed flag complex: a cyclic triangle stays a loop' },
             ]}
             onchange={setComplex}
           />
         </div>
       {:else}
-        <div class="field"><span>Table</span>
+        <div class="field"><span>Invariant</span>
           <Segmented
             label="Magnitude"
             value={complex}
@@ -502,10 +601,12 @@ c,a,2</pre>
       {#if choosesFiltration}
         <label class="field"><span>Filtration</span>
           <select bind:value={pathFiltration}>
-            <option value={false}>edge weights</option>
-            <option value={true}>shortest paths</option>
+            <option value={false}>by edge weight</option>
+            <option value={true}>by shortest path</option>
           </select>
         </label>
+      {:else if fixedFiltration}
+        <div class="field"><span>Filtration</span><span class="fixed" title={fixedFiltration.about}>{fixedFiltration.label}</span></div>
       {/if}
       {#if complex === 'mpss' || complex === 'magnitude'}
         <div class="field"><span>Edge lengths</span>
@@ -529,7 +630,14 @@ c,a,2</pre>
         {#if useWeights && !integerWeights}<p class="note">Not every weight is a whole number from 1 to {MAX_LENGTH}, so every edge has length 1.</p>{/if}
       {/if}
       {#if complex === 'mpss'}
-        <label class="field"><span>Tuples up to length</span><input type="range" min="1" max={lMaxTop} bind:value={lMax} /><span>{lMax}</span></label>
+        <div class="field"><span>Tuples up to length</span>
+          <input type="range" min="1" max={lMaxTop} value={lMax} aria-label="Tuples up to length" onchange={(e) => setLength(+e.currentTarget.value)} />
+          <input type="number" min="1" step="1" style="width: 4.5rem" value={lMaxTyped} aria-label="Tuples up to length (typed)"
+            oninput={(e) => typeLength(+e.currentTarget.value)} /></div>
+        {#if runner.result?.barcode.mpss && tupleCounts}
+          {@const r = runner.result.barcode.mpss}
+          <p class="note">{r.n_tuples.toLocaleString()} tuples; length {r.l_max + 1} would add {(tupleCounts[r.l_max + 1] ?? 0).toLocaleString()}. Raising the length keeps the work done; lowering it is free.</p>
+        {/if}
         <label class="field"><span>Coefficients</span>
           <select bind:value={mpssModulus}>
             <option value={0}>ℤ (the integers: torsion)</option>
@@ -538,7 +646,12 @@ c,a,2</pre>
         </label>
       {:else if complex === 'magnitude'}
         <label class="field"><span>Up to length</span><input type="range" min="1" max={lMaxTop} bind:value={lMax} /><span>{lMax}</span></label>
-        <label class="field"><span>Over the integers</span><input type="checkbox" bind:checked={integral} /></label>
+        <label class="field"><span>Coefficients</span>
+          <select bind:value={integral}>
+            <option value={true}>ℤ (the integers: torsion)</option>
+            <option value={false}>𝔽2</option>
+          </select>
+        </label>
       {:else if zigzag}
         <label class="field"><span>Window of time</span><input type="number" min="0" step="0.5" bind:value={zzWidth} /></label>
         <label class="field"><span>Step</span><input type="number" min="0.01" step="0.5" bind:value={zzStep} /><span>{zzCount} snapshots</span></label>

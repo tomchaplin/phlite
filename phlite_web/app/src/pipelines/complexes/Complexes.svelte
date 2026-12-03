@@ -273,7 +273,8 @@ abc 2 _ : ab bc -ac`}</pre>
 
   <div>
     <div class="panel">
-      <Results result={runner.result} error={runner.error} running={runner.running} {domain} bind:selected={runner.selected} bind:t={runner.t} {describe} name="complex" />
+      <Results result={runner.result} error={runner.error} running={runner.running} {domain} bind:selected={runner.selected} bind:t={runner.t} {describe} name="complex"
+        badge="{zigzag ? 'Zigzag barcode' : extended ? 'Extended barcode' : 'Barcode'} · {zigzag ? '𝔽2' : modulus === 0 ? 'ℤ' : `𝔽${modulus}`}" />
     </div>
     {#if runner.result && kind === 'ordinary' && runner.result.barcode.bars.length > 0}
       <div class="panel secondary">
@@ -297,8 +298,8 @@ abc 2 _ : ab bc -ac`}</pre>
       </div>
       {#if !zigzag}<label class="field"><span>Coefficients</span>
         <select bind:value={modulus}>
-          {#each [2, 3, 5, 7] as p}<option value={p}>Z/{p}</option>{/each}
-          <option value={0}>Z (torsion)</option>
+          {#each [2, 3, 5, 7] as p}<option value={p}>𝔽{p}</option>{/each}
+          <option value={0}>ℤ (the integers: torsion)</option>
         </select>
       </label>{/if}
       <label class="field"><span>Up to dimension</span>

@@ -229,6 +229,7 @@
         bind:t={runner.t}
         {describe}
         name="image"
+        badge="Barcode · 𝔽2"
       />
     </div>
 

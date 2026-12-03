@@ -146,7 +146,7 @@
 
   <div>
     <div class="panel">
-      <Results result={runner.result} error={runner.error} running={runner.running} {domain} bind:selected={runner.selected} bind:t={runner.t} name="video-zigzag" />
+      <Results result={runner.result} error={runner.error} running={runner.running} {domain} bind:selected={runner.selected} bind:t={runner.t} name="video-zigzag" badge="Zigzag barcode · 𝔽2" />
     </div>
 
     <div class="panel secondary">

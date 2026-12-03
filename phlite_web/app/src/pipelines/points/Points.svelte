@@ -392,6 +392,7 @@
         bind:t={runner.t}
         {describe}
         name={filtration}
+        badge={kind === 'zigzag' ? 'Zigzag barcode · 𝔽2' : kind === 'maps' ? 'Six-pack barcodes · 𝔽2' : 'Barcode · 𝔽2'}
       />
     </div>
 
