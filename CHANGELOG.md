@@ -3,29 +3,6 @@
 Every crate and Python package shares one version. Versions follow [Semantic Versioning](https://semver.org): before
 1.0, a minor version may change public APIs.
 
-## Unreleased
-
-### Magnitude homology and the MPSS
-
-- **Edge lengths**: `MagnitudeGraph::weighted` takes positive integer edge lengths (the shortest-path quasimetric, by
-  Dijkstra's algorithm); in Python, `weighted=True` on `magnitude` and `magnitude_path_spectral_sequence`.
-- **Integral spectral sequences, much faster**: `LocalSpectral` shrinks each window by eliminating unit pairs of
-  cells at the same step before its lattice computations (every `E^r`, `r >= 1`, is unchanged), and skips
-  differentials whose source or target is zero. The MPSS of a directed 4-cycle over Z to length 14: E¹ in 0.29 s, was
-  198 s.
-- **Growing the MPSS**: `phlite_networks::mpss::Mpss` keeps the tuples, the complex and every entry computed, so a
-  longer length lists only the new tuples, and a shorter one is free. In Python, `SpectralSequence.extend(l_max)`.
-
-### Playground
-
-- Networks: what the edge weights mean in each computation (entry times, lengths, times active, or not used) in a
-  pill over the graph; a Filtration row in every mode (chosen, fixed, or none); the slider only when there is a
-  filtration. Persistence, Zigzag or Invariants as the first choice; examples tagged with what they were made for,
-  with new ones (the sphere without s → t for the MPSS, Kaneta and Yoshinaga's RP² graph with torsion). Magnitude
-  homology and the MPSS can use integer weights as lengths. The MPSS's length has no upper limit: a slider and a
-  number, reusing the work done; long steps ask first. Clique complexes are drawn without arrows.
-- Every result says what it is (a barcode, a table of groups, a spectral sequence) and over what.
-
 ## 0.3.0
 
 Persistence beyond a single filtration (maps, zigzags, the integers, spectral sequences), magnitude homology, more
@@ -67,7 +44,10 @@ each is tested against the reference implementations named below and benchmarked
   complexes.
 - **Spectral sequences** of filtered complexes, a page at a time and lazily, over a field or the integers, with groups,
   generators, classes of chains and the differentials (`FilteredComplex.spectral_sequence`,
-  `phlite.core.SpectralSequence`). Tested against Kenzo, spectral-sequence-engine and PerMaViss.
+  `phlite.core.SpectralSequence`). Tested against Kenzo, spectral-sequence-engine and PerMaViss. Over the integers,
+  each entry's window of cells is shrunk first by the same elimination (every `E^r`, `r >= 1`, is unchanged), and a
+  differential whose source or target is zero is skipped: the MPSS of a directed 4-cycle to length 14 has E¹ in
+  0.29 s, against 198 s without.
 
 ### Magnitude homology
 
@@ -76,7 +56,10 @@ each is tested against the reference implementations named below and benchmarked
   larger graphs; level with Perseus.
 - **The magnitude-path spectral sequence** (Asao; Hepworth and Roff), every page as groups with generators
   (`magnitude_path_spectral_sequence`), tested against Hepworth and Roff's computations for directed and bi-directed
-  cycles.
+  cycles. Its length can be raised, listing only the new tuples and keeping every entry computed, or lowered for free
+  (`phlite_networks::mpss::Mpss`; `SpectralSequence.extend(l_max)` in Python).
+- **Edge lengths**: both on the shortest-path quasimetric of positive integer edge lengths
+  (`MagnitudeGraph::weighted`, by Dijkstra's algorithm; `weighted=True` in Python), or of unit lengths as before.
 
 ### New filtrations
 
@@ -105,7 +88,13 @@ each is tested against the reference implementations named below and benchmarked
 - Six-packs of a selected subset of points, magnitude homology and the magnitude-path spectral sequence (groups and
   generators, drawn on the graph), periodic and binary-filtered images, the integers and spectral sequences of your own
   complexes.
-- One way to choose what to compute on every tab, algorithm options folded away, shorter notes.
+- One way to choose what to compute on every tab, algorithm options folded away, shorter notes; every result says what it
+  is and over what.
+- Networks: what the edge weights mean in each computation (entry times, lengths, times active, or not used), a
+  Filtration row in every mode (chosen, fixed, or none) and the slider only when there is a filtration; persistence,
+  zigzags or invariants (magnitude homology and the MPSS, with integer weights as lengths if wanted) first; examples
+  tagged with what they were made for, with Kaneta and Yoshinaga's RP² graph for torsion; the MPSS's length without
+  an upper limit, reusing the work done.
 
 ### Changes
 
